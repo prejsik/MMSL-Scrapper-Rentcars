@@ -2,6 +2,8 @@
 
 Ten plik czytają oba narzędzia; `CLAUDE.md` tylko go importuje. Repozytorium jest publiczne. To jedyne aktualne źródło RentCars; kopia w repo `discovercars-tool` jest nieaktualna.
 
+Projekt MMSL (MM Cars Rental): kontekst firmy, systemy i decyzje przekrojowe w `~/.agents/docs/mmsl.md`.
+
 ## Co uruchamia scalenie
 
 - Automaty startują z `main`: „RentCars daily run” (10:17 i 19:17) i „RentCars daily watchdog”. „RentCars morning status” działa tylko na ręczne uruchomienie.
