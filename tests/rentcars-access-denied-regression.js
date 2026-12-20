@@ -163,6 +163,9 @@ test("Telegram names the refusal instead of implying that MM offers may be missi
     { file: "parts/rentcars-part-001-attempt-2/a.json", payload: { ...part, access_denied: false } }
   ]);
   assert.equal(retried.access_denied, false, "an earlier refusal must not block recovery of a later attempt");
+  const firstAttempt = [{ file: "parts/rentcars-part-001-attempt-1/a.json", payload: part }];
+  assert.equal(mergePayloads(firstAttempt, { runAttempt: "1" }).access_denied, true);
+  assert.equal(mergePayloads(firstAttempt, { runAttempt: "2" }).access_denied, false, "attempt 2 produced no JSON");
   const text = buildDailyNotification(merged, { expectedStartDates: "2027-01-12", expectedDurations: "2" });
   assert.match(text, /RentCars\.pl odrzuca robota/);
   assert.doesNotMatch(text, /ALERT MM/);

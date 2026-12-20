@@ -334,9 +334,9 @@ function earliestIso(values) {
 }
 
 /** The merge reads artifacts of every workflow attempt; only the newest one tells whether access is denied now. */
-function isAccessDeniedInLatestAttempt(entries) {
+function isAccessDeniedInLatestAttempt(entries, runAttempt) {
   const attemptOf = (entry) => Number(/-attempt-(\d+)/.exec(entry.file || "")?.[1] || 0);
-  const latest = Math.max(...entries.map(attemptOf));
+  const latest = toPositiveInteger(runAttempt) || Math.max(...entries.map(attemptOf));
   return entries.some((entry) => attemptOf(entry) === latest && entry.payload?.access_denied === true);
 }
 
@@ -429,7 +429,7 @@ function mergePayloads(entries, options = {}) {
     run_status: runStatus,
     has_errors: failedCheckCount > 0,
     is_partial: isPartial,
-    access_denied: isAccessDeniedInLatestAttempt(normalizedEntries),
+    access_denied: isAccessDeniedInLatestAttempt(normalizedEntries, options.runAttempt),
     execution_duration_ms: executionDurationMs,
     execution_started_at: startedAt,
     chunk_count: payloads.length,
@@ -470,7 +470,7 @@ function main() {
   }
 
   const entries = readJsonPayloads(args.inputDir);
-  const payload = mergePayloads(entries, args);
+  const payload = mergePayloads(entries, { ...args, runAttempt: process.env.GITHUB_RUN_ATTEMPT });
   const targetPath = path.resolve(args.outputJson);
   writeTextFile(targetPath, `${JSON.stringify(payload, null, 2)}\n`);
   console.log(`Merged ${payload.completed_scenario_count}/${payload.expected_scenario_count} RentCars scenarios from ${payload.chunk_count} chunk file(s) into ${targetPath}`);
