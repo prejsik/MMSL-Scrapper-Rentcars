@@ -20,9 +20,12 @@ function response(status) {
 
 function scraperWithStatuses(statuses) {
   const visited = [];
+  let onResponse = () => {};
+  const mainFrame = {};
   const page = {
+    mainFrame: () => mainFrame,
     goto: async (url) => { visited.push(url); return response(statuses[visited.length - 1] ?? 200); },
-    setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on() {}, url: () => visited.at(-1)
+    setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on(_event, handler) { onResponse = handler; }, url: () => visited.at(-1)
   };
   const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 1000,
     transmission: "any", pickupDate: "2027-01-12", dropoffDate: "2027-01-15", pickupTime: "10:00", dropoffTime: "10:00" });
@@ -39,7 +42,9 @@ function scraperWithStatuses(statuses) {
     priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
   scraper.loadAdditionalResultPages = async () => ({ mmCoverageComplete: true, rankingCoverageComplete: true });
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
-  return { scraper, browser, visited, calls };
+  const emitNavigation = (status) => onResponse({ status: () => status, frame: () => mainFrame,
+    request: () => ({ isNavigationRequest: () => true }), url: () => "", headers: () => ({}) });
+  return { scraper, browser, visited, calls, emitNavigation };
 }
 
 const target = { requestedLocation: "Krakow", location: "Kraków, Lotnisko-Balice", value: "2",
@@ -94,6 +99,35 @@ test("a fully denied scenario is not retried, a single denial next to successes 
   assert.equal(transient.result.successfulCheckCount, 2);
 });
 
+const timeout = () => ({ ok: false, error: new Error("page.goto: Timeout 30000ms exceeded.") });
+
+test("a refusal next to timeouts still retries, and a refusal of every retry stops the run", async (t) => {
+  const recovered = await runWithOutcomes(t, (location, call) => call > 1 ? success() : location === "A" ? denied() : timeout());
+  assert.deepEqual(recovered.calls, { A: 2, B: 2 });
+  assert.equal(recovered.result.accessDenied, false);
+  t.mock.restoreAll();
+  const late = await runWithOutcomes(t, (_location, call) => call === 1 ? timeout() : denied());
+  assert.deepEqual(late.calls, { A: 2, B: 2 });
+  assert.equal(late.result.accessDenied, true);
+});
+
+test("a refused form submission is reported as a refusal, not a timeout", async () => {
+  const fixture = scraperWithStatuses([404, 200]);
+  fixture.scraper.submitSearch = async () => {
+    fixture.emitNavigation(403);
+    throw new Error("Search submission timed out waiting for RentCars.pl results.");
+  };
+  const outcome = await fixture.scraper.runSingleLocation(fixture.browser, target);
+  assert.equal(outcome.error.accessDenied, true);
+});
+
+test("safe mode returns to the home page after a missing direct search page", async () => {
+  const fixture = scraperWithStatuses([200, 404, 200]);
+  fixture.scraper.config.speedMode = "safe";
+  assert.equal((await fixture.scraper.runSingleLocation(fixture.browser, target)).ok, true);
+  assert.equal(fixture.visited.at(-1), "https://rentcars.pl");
+});
+
 test("the runner stops after the first denied scenario and marks the JSON", async (t) => {
   let requests = 0;
   const server = http.createServer((_request, reply) => { requests++; reply.writeHead(403).end("<h1>403 Forbidden</h1>"); });
@@ -115,7 +149,7 @@ test("the runner stops after the first denied scenario and marks the JSON", asyn
   assert.equal(payload.access_denied, true);
   assert.equal(payload.completed_scenario_count, 1);
   assert.equal(payload.expected_scenario_count, 4);
-  assert.equal(requests <= 4, true, `${requests} requests`);
+  assert.equal(requests, 2, "one request per airport of the first scenario");
 });
 
 test("Telegram names the refusal instead of implying that MM offers may be missing", () => {
@@ -124,6 +158,11 @@ test("Telegram names the refusal instead of implying that MM offers may be missi
     successful_check_count: 0, failed_check_count: 1, errors: [{ location: "A", error: "HTTP 403" }], results: [] }] };
   const merged = mergePayloads([{ file: "a.json", payload: part }]);
   assert.equal(merged.access_denied, true);
+  const retried = mergePayloads([
+    { file: "parts/rentcars-part-001-attempt-1/a.json", payload: part },
+    { file: "parts/rentcars-part-001-attempt-2/a.json", payload: { ...part, access_denied: false } }
+  ]);
+  assert.equal(retried.access_denied, false, "an earlier refusal must not block recovery of a later attempt");
   const text = buildDailyNotification(merged, { expectedStartDates: "2027-01-12", expectedDurations: "2" });
   assert.match(text, /RentCars\.pl odrzuca robota/);
   assert.doesNotMatch(text, /ALERT MM/);
@@ -147,17 +186,19 @@ test("the watchdog does not restart a run that RentCars.pl denied", async () => 
   fs.rmSync(directory, { recursive: true, force: true });
 
   const now = "2026-12-20T13:10:00Z";
-  const decide = async (stepConclusion) => {
+  const decide = async (stepConclusion, notifyConclusion = "success") => {
     const run = { id: 7, event: "schedule", status: "completed", conclusion: "failure", run_attempt: 1,
       created_at: "2026-12-20T09:17:47Z", head_branch: "main", jobs_url: "https://api.test/jobs",
       head_repository: { full_name: "o/r" }, repository: { full_name: "o/r" } };
     const jobs = [{ name: "Scrape chunk 001", conclusion: "failure" },
-      { name: "Merge RentCars.pl report", conclusion: "failure", steps: [{ name: stepName, conclusion: stepConclusion }] }];
+      { name: "Merge RentCars.pl report", conclusion: "failure", steps: [{ name: stepName, conclusion: stepConclusion }] },
+      { name: "Notify Telegram about RentCars.pl run", conclusion: notifyConclusion }];
     const [enriched] = await enrichRunJobEvidence([run], { token: "t",
       fetchImpl: async () => ({ ok: true, json: async () => ({ total_count: jobs.length, jobs }) }) });
     const options = { repository: "o/r", defaultBranch: "main", now };
     return [decideCompletedRunRecovery(enriched, [enriched], options).action, classifyDailyRuns([enriched], options).action];
   };
   assert.deepEqual(await decide("failure"), ["none", "none"]);
+  assert.deepEqual(await decide("failure", "failure"), ["reporting_failed", "reporting_failed"]);
   assert.deepEqual(await decide("success"), ["rerun", "rerun"]);
 });

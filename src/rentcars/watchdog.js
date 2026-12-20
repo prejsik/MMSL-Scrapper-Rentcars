@@ -321,9 +321,9 @@ function decideCompletedRunRecovery(triggeredRun, runs, options = {}) {
   if (currentRun.reporting_only_failure === true) {
     return decisionForRun("reporting_failed", currentRun);
   }
-  // The run's own Telegram message already reports the refusal; a rerun would only repeat it.
+  // The run's own Telegram message reports the refusal; a rerun would only repeat it.
   if (currentRun.access_denied === true) {
-    return emptyDecision();
+    return currentRun.reporting_jobs_failed === true ? decisionForRun("reporting_failed", currentRun) : emptyDecision();
   }
   if (runAttempt >= 3) {
     return { action: "exhausted", runId, runAttempt };
@@ -467,7 +467,7 @@ function classifyDailyRuns(runs, options = {}) {
     return { action: "reporting_failed", runId, runAttempt };
   }
   if (primaryRun.access_denied === true) {
-    return { action: "none", runId, runAttempt };
+    return { action: primaryRun.reporting_jobs_failed === true ? "reporting_failed" : "none", runId, runAttempt };
   }
   if (runAttempt >= 3) {
     return { action: "exhausted", runId, runAttempt };
