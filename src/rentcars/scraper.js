@@ -63,8 +63,16 @@ function delay(ms) {
 }
 
 function shouldRetryLocationOutcome(outcome) {
-  return /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
+  return outcome?.error?.accessDenied === true || /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
     .test(String(outcome?.error?.message || ""));
+}
+
+/** Throws when RentCars.pl refuses the visit, so nothing waits on or retries the refusal page. */
+function assertAccessAllowed(response) {
+  const status = response?.status();
+  if (status === 403 || status === 429) {
+    throw Object.assign(new Error(`RentCars.pl denied access (HTTP ${status}).`), { accessDenied: true });
+  }
 }
 
 function isBlockedThirdPartyResource(url) {
@@ -93,6 +101,7 @@ class RentCarsScraper {
     const failures = [];
     let searchTargets = [];
     let outcomes = [];
+    let accessDenied = false;
 
     try {
       const requestedLocations = Array.isArray(this.config.locations) ? [...this.config.locations] : [];
@@ -140,7 +149,10 @@ class RentCarsScraper {
       };
 
       await runTargetIndexes(searchTargets.map((_, index) => index), boundedWorkers, 1);
-      for (let attemptNumber = 2; attemptNumber <= 3; attemptNumber += 1) {
+      // No success and an explicit refusal means a block; a lone refusal is treated as transient.
+      accessDenied = outcomes.some((outcome) => outcome?.error?.accessDenied)
+        && !outcomes.some((outcome) => outcome?.ok);
+      for (let attemptNumber = 2; attemptNumber <= 3 && !accessDenied; attemptNumber += 1) {
         const retryIndexes = outcomes
           .map((outcome, index) => ({ outcome, index }))
           .filter(({ outcome }) => outcome && !outcome.ok && shouldRetryLocationOutcome(outcome))
@@ -179,6 +191,7 @@ class RentCarsScraper {
     return {
       results,
       failures,
+      accessDenied,
       expectedTargets: searchTargets.map((target, index) => ({
         requestedLocation: target.requestedLocation,
         location: target.location,
@@ -298,7 +311,7 @@ class RentCarsScraper {
     try {
       let homepagePrepared = false;
       if (!this.isFastMode()) {
-        await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+        assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
         await this.acceptCookies(page);
         await this.dismissObstructiveOverlays(page);
         homepagePrepared = true;
@@ -310,7 +323,7 @@ class RentCarsScraper {
 
       if (!offers.length) {
         if (!homepagePrepared) {
-          await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+          assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
           await this.acceptCookies(page);
           await this.dismissObstructiveOverlays(page);
           homepagePrepared = true;
@@ -436,12 +449,18 @@ class RentCarsScraper {
 
     const origin = new URL(this.config.baseUrl).origin;
     const searchUrl = this.buildDirectSearchUrl(origin, target.value);
+    let response = null;
     const loaded = await page
       .goto(searchUrl, { waitUntil: "domcontentloaded", timeout: this.config.timeoutMs })
-      .then(() => true)
+      .then((result) => {
+        response = result;
+        return true;
+      })
       .catch(() => false);
+    assertAccessAllowed(response);
 
-    if (!loaded || !(await this.looksLikeSearchPage(page))) {
+    // RentCars.pl answers this address with 404; its URL alone looks like a results page.
+    if (!loaded || response?.status() >= 400 || !(await this.looksLikeSearchPage(page))) {
       return { offers: [], mmCoverageComplete: false, rankingCoverageComplete: false };
     }
 

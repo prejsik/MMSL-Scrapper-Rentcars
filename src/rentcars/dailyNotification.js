@@ -70,7 +70,14 @@ function buildDailyNotification(payload, options = {}) {
     `Wygenerowano: ${formatWarsawTime(payload.generated_at)}`
   ].join("\n");
   const sections = [summary];
-  const mmAlert = buildMmAvailabilityAlert(payload, options);
+  const accessDenied = payload.access_denied === true && payload.run_status !== "complete";
+  if (accessDenied) {
+    sections.push("RentCars.pl odrzuca robota (strona zwraca odmowę dostępu).\nZbieranie zatrzymane bez ponawiania. Potrzebna zgoda RentCars.pl na dostęp.");
+  }
+  // Without a single price the MM alert would only repeat the refusal for every date.
+  const mmAlert = accessDenied && count(payload.successful_check_count) === 0
+    ? ""
+    : buildMmAvailabilityAlert(payload, options);
   if (mmAlert) {
     sections.push(mmAlert);
   }

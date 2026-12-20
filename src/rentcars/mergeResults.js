@@ -422,6 +422,7 @@ function mergePayloads(entries, options = {}) {
     run_status: runStatus,
     has_errors: failedCheckCount > 0,
     is_partial: isPartial,
+    access_denied: payloads.some((payload) => payload.access_denied === true),
     execution_duration_ms: executionDurationMs,
     execution_started_at: startedAt,
     chunk_count: payloads.length,
