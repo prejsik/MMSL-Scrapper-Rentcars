@@ -63,8 +63,22 @@ function delay(ms) {
 }
 
 function shouldRetryLocationOutcome(outcome) {
-  return /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
+  return outcome?.error?.accessDenied === true || /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
     .test(String(outcome?.error?.message || ""));
+}
+
+/** Throws when RentCars.pl refuses the visit, so nothing waits on or retries the refusal page. */
+function assertAccessAllowed(response) {
+  const error = accessDeniedError(response?.status());
+  if (error) {
+    throw error;
+  }
+}
+
+function accessDeniedError(status) {
+  return status === 403 || status === 429
+    ? Object.assign(new Error(`RentCars.pl denied access (HTTP ${status}).`), { accessDenied: true })
+    : null;
 }
 
 function isBlockedThirdPartyResource(url) {
@@ -93,6 +107,7 @@ class RentCarsScraper {
     const failures = [];
     let searchTargets = [];
     let outcomes = [];
+    let accessDenied = false;
 
     try {
       const requestedLocations = Array.isArray(this.config.locations) ? [...this.config.locations] : [];
@@ -141,6 +156,10 @@ class RentCarsScraper {
 
       await runTargetIndexes(searchTargets.map((_, index) => index), boundedWorkers, 1);
       for (let attemptNumber = 2; attemptNumber <= 3; attemptNumber += 1) {
+        // Every airport refused means a block; next to other outcomes a refusal may be transient.
+        if (outcomes.every((outcome) => outcome?.error?.accessDenied)) {
+          break;
+        }
         const retryIndexes = outcomes
           .map((outcome, index) => ({ outcome, index }))
           .filter(({ outcome }) => outcome && !outcome.ok && shouldRetryLocationOutcome(outcome))
@@ -150,6 +169,8 @@ class RentCarsScraper {
         }
         await runTargetIndexes(retryIndexes, 2, attemptNumber);
       }
+      accessDenied = outcomes.some((outcome) => outcome?.error?.accessDenied)
+        && !outcomes.some((outcome) => outcome?.ok);
 
       for (let index = 0; index < searchTargets.length; index += 1) {
         const target = searchTargets[index];
@@ -179,6 +200,7 @@ class RentCarsScraper {
     return {
       results,
       failures,
+      accessDenied,
       expectedTargets: searchTargets.map((target, index) => ({
         requestedLocation: target.requestedLocation,
         location: target.location,
@@ -291,14 +313,22 @@ class RentCarsScraper {
     page.setDefaultNavigationTimeout(this.config.timeoutMs);
 
     const responseCollector = this.createResponseCollector();
+    let lastPageStatus = null;
     page.on("response", async (response) => {
+      try {
+        if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
+          lastPageStatus = response.status();
+        }
+      } catch {
+        // Playwright throws when the frame is already gone; the status is only a diagnostic.
+      }
       await this.captureResponseOffers(responseCollector, response, target);
     });
 
     try {
       let homepagePrepared = false;
       if (!this.isFastMode()) {
-        await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+        assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
         await this.acceptCookies(page);
         await this.dismissObstructiveOverlays(page);
         homepagePrepared = true;
@@ -309,8 +339,9 @@ class RentCarsScraper {
       let coverage = directSearch;
 
       if (!offers.length) {
-        if (!homepagePrepared) {
-          await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+        // The direct search (used when the airport ID is known) has left the home page.
+        if (!homepagePrepared || target.value) {
+          assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
           await this.acceptCookies(page);
           await this.dismissObstructiveOverlays(page);
           homepagePrepared = true;
@@ -375,7 +406,8 @@ class RentCarsScraper {
       };
     } catch (error) {
       await this.captureFailureArtifacts(page, target);
-      return { ok: false, error };
+      // Covers a refusal of the submitted form, which otherwise looks like a timeout.
+      return { ok: false, error: accessDeniedError(lastPageStatus) || error };
     } finally {
       await context.close().catch(() => {});
     }
@@ -436,12 +468,18 @@ class RentCarsScraper {
 
     const origin = new URL(this.config.baseUrl).origin;
     const searchUrl = this.buildDirectSearchUrl(origin, target.value);
+    let response = null;
     const loaded = await page
       .goto(searchUrl, { waitUntil: "domcontentloaded", timeout: this.config.timeoutMs })
-      .then(() => true)
+      .then((result) => {
+        response = result;
+        return true;
+      })
       .catch(() => false);
+    assertAccessAllowed(response);
 
-    if (!loaded || !(await this.looksLikeSearchPage(page))) {
+    // RentCars.pl answers this address with 404; its URL alone looks like a results page.
+    if (!loaded || response?.status() >= 400 || !(await this.looksLikeSearchPage(page))) {
       return { offers: [], mmCoverageComplete: false, rankingCoverageComplete: false };
     }
 

@@ -14,6 +14,7 @@ const MERGE_JOB_NAMES = new Set([
   "Merge RentCars.pl report",
   "Merge and publish RentCars.pl report"
 ]);
+const ACCESS_DENIED_STEP_NAME = "Stop retries when RentCars.pl denies access";
 const DAYTIME_RUN_TITLE = "RentCars daytime run";
 // Runs started on time by the OVH server timer (workflow_dispatch with scheduled_slot).
 const OVH_NIGHT_RUN_TITLE = "RentCars daily run (OVH)";
@@ -233,6 +234,9 @@ function summarizeJobEvidence(jobs) {
 
   return {
     has_scrape_jobs: scrapeJobs.some((job) => job.conclusion !== "skipped"),
+    access_denied: mergeJobs.some((job) => (job.steps || []).some((step) => (
+      step?.name === ACCESS_DENIED_STEP_NAME && step.conclusion === "failure"
+    ))),
     core_jobs_succeeded: coreJobsSucceeded,
     reporting_jobs_failed: reportingFailures.length > 0,
     reporting_only_failure: coreJobsSucceeded
@@ -316,6 +320,10 @@ function decideCompletedRunRecovery(triggeredRun, runs, options = {}) {
   }
   if (currentRun.reporting_only_failure === true) {
     return decisionForRun("reporting_failed", currentRun);
+  }
+  // The run's own Telegram message reports the refusal; a rerun would only repeat it.
+  if (currentRun.access_denied === true) {
+    return currentRun.reporting_jobs_failed === true ? decisionForRun("reporting_failed", currentRun) : emptyDecision();
   }
   if (runAttempt >= 3) {
     return { action: "exhausted", runId, runAttempt };
@@ -457,6 +465,9 @@ function classifyDailyRuns(runs, options = {}) {
   }
   if (primaryRun.reporting_only_failure === true) {
     return { action: "reporting_failed", runId, runAttempt };
+  }
+  if (primaryRun.access_denied === true) {
+    return { action: primaryRun.reporting_jobs_failed === true ? "reporting_failed" : "none", runId, runAttempt };
   }
   if (runAttempt >= 3) {
     return { action: "exhausted", runId, runAttempt };

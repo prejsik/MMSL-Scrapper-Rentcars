@@ -199,7 +199,7 @@ jobs:
               api_failed=true
               ;;
             reporting_failed)
-              message="RentCars.pl watchdog: collection and merge completed for run ${TARGET_RUN_ID}, but publishing or notification failed. No collection rerun was started; inspect the failed reporting job."
+              message="RentCars.pl watchdog: publishing or notification failed for run ${TARGET_RUN_ID}. No collection rerun was started; inspect the failed reporting job."
               api_failed=true
               ;;
             exhausted)

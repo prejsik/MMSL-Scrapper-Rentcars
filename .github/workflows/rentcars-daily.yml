@@ -488,6 +488,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
+      # The watchdog recognises this step by name (src/rentcars/watchdog.js) and does not rerun the collection.
+      - name: Stop retries when RentCars.pl denies access
+        if: always()
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const file = "output/rentcars-results-latest.json";
+            const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+            if (data.access_denied === true && data.run_status !== "complete") {
+              console.error("::error::RentCars.pl denied access; automatic retries are stopped.");
+              process.exit(1);
+            }
+          '
+
       - name: Fail incomplete merged report for workflow retry
         if: always()
         shell: bash

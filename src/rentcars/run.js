@@ -6,6 +6,8 @@ const { RentCarsScraper } = require("./scraper");
 const { dailyPrice, normalizeWhitespace, writeTextFile } = require("./utils");
 const { expectedAirportCount } = require("./locations");
 
+const ACCESS_DENIED_EXIT_CODE = 21;
+
 function parseRunnerArgs(argv) {
   const runner = {
     savePath: null,
@@ -303,6 +305,7 @@ function buildRootPayload({
   scenarios,
   startedAt,
   durationMs,
+  accessDenied = false,
   expectedScenarioCount = scenarios.length,
   expectedCheckCount = scenarios.reduce((sum, scenario) => sum + Number(scenario.expected_check_count || 0), 0)
 }) {
@@ -341,6 +344,7 @@ function buildRootPayload({
     run_status: runStatus,
     has_errors: failedCheckCount > 0,
     is_partial: isPartial,
+    access_denied: accessDenied,
     execution_duration_ms: durationMs,
     execution_started_at: startedAt,
     scenarios
@@ -429,6 +433,8 @@ async function main() {
     * expectedAirportCount(config.locations)
     * Math.max(1, config.sortOrders.length);
 
+  let runDenied = false;
+  scenarioLoop:
   for (const pickupDate of config.pickupDateOptions) {
     for (const durationDays of config.durationDays) {
       const dropoffDate = addDaysToIsoDate(pickupDate, durationDays);
@@ -444,7 +450,7 @@ async function main() {
       }
 
       const scraper = new RentCarsScraper(scenarioConfig);
-      const { results, failures, expectedTargets } = await scraper.run();
+      const { results, failures, expectedTargets, accessDenied } = await scraper.run();
       const scenarioPayload = buildScenarioPayload({
         config,
         scenarioConfig,
@@ -474,6 +480,11 @@ async function main() {
         }
         console.log("");
       }
+      if (accessDenied) {
+        runDenied = true;
+        console.error("RentCars.pl denied access; the remaining scenarios were not requested.");
+        break scenarioLoop;
+      }
     }
   }
 
@@ -482,6 +493,7 @@ async function main() {
     scenarios,
     startedAt,
     durationMs: Date.now() - startedAtMs,
+    accessDenied: runDenied,
     expectedScenarioCount,
     expectedCheckCount
   });
@@ -493,7 +505,9 @@ async function main() {
   writePayloadSnapshot(runner, payload, runner.jsonOnly);
 
   const hasResults = scenarios.some((scenario) => scenario.results.length > 0);
-  if (!hasResults) {
+  if (runDenied) {
+    process.exitCode = ACCESS_DENIED_EXIT_CODE;
+  } else if (!hasResults) {
     process.exitCode = 1;
   }
 }
