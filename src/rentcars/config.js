@@ -160,6 +160,19 @@ function parsePositiveIntegerInput(rawValue, fieldName) {
   return parsed;
 }
 
+function parseNonNegativeIntegerInput(rawValue, fieldName, fallback = 0) {
+  if (rawValue == null || rawValue === "") {
+    return fallback;
+  }
+
+  const parsed = Number.parseInt(String(rawValue).trim(), 10);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`${fieldName} must be a non-negative integer. Received: ${rawValue}`);
+  }
+
+  return parsed;
+}
+
 function hasConfigValue(value) {
   return value != null && value !== "";
 }
@@ -496,6 +509,14 @@ function loadConfig(argv) {
       configValue(cli, fileConfig, ["locationConcurrency", "location-concurrency"]),
       "locationConcurrency"
     ) || 1,
+    requestDelayMs: parseNonNegativeIntegerInput(
+      configValue(cli, fileConfig, ["requestDelayMs", "request-delay-ms"]),
+      "requestDelayMs",
+      0
+    ),
+    userAgent: normalizeWhitespace(
+      configValue(cli, fileConfig, ["userAgent", "user-agent"], "MMCarsRental-PriceMonitor/1.0")
+    ) || "MMCarsRental-PriceMonitor/1.0",
     transmission: parseTransmissionInput(
       configValue(cli, fileConfig, ["transmission", "gearbox", "gearbox-type"], "any"),
       "transmission"
@@ -544,6 +565,8 @@ Options:
   --max-providers-per-location NUMBER
   --max-additional-result-pages NUMBER
   --location-concurrency NUMBER
+  --request-delay-ms NUMBER
+  --user-agent TEXT
   --residence-country TEXT
   --driver-age NUMBER
   --output-csv PATH

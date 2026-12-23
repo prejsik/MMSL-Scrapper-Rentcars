@@ -1,0 +1,324 @@
+name: RentCars publish OVH report
+run-name: RentCars publish ${{ inputs.report_profile }} report (OVH)
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_profile:
+        description: "Report slot to publish: morning (from 19:17 run) or afternoon (from 10:17 run)"
+        required: true
+        type: choice
+        options:
+          - morning
+          - afternoon
+      bundle_name:
+        description: "Asset filename in the draft ovh-report-bundle release"
+        required: true
+        type: string
+      bundle_sha256:
+        description: "Expected SHA-256 hex digest of the bundle"
+        required: true
+        type: string
+      ovh_run_id:
+        description: "Run identifier stored inside rentcars-report-meta.json"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish RentCars.pl report (${{ inputs.report_profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: rentcars-pages-publication
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.pages-deployment.outputs.page_url }}
+    env:
+      REPORT_PROFILE: ${{ inputs.report_profile }}
+      BUNDLE_NAME: ${{ inputs.bundle_name }}
+      BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+      OVH_RUN_ID: ${{ inputs.ovh_run_id }}
+      GITHUB_TOKEN: ${{ github.token }}
+    outputs:
+      published: ${{ steps.pages-deployment.outcome == 'success' && 'true' || 'false' }}
+      freshness_publish: ${{ steps.freshness.outputs.publish }}
+      access_denied: ${{ steps.extract.outputs.access_denied }}
+      successful_checks: ${{ steps.extract.outputs.successful_checks }}
+      artifact_name: ${{ steps.artifact.outputs.name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download and verify OVH report bundle
+        id: extract
+        shell: bash
+        run: |
+          if ! [[ "$BUNDLE_NAME" =~ ^[A-Za-z0-9._-]+\.tar\.gz$ ]]; then
+            echo "::error::Invalid bundle name: $BUNDLE_NAME"
+            exit 1
+          fi
+          if ! [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Invalid bundle SHA-256 digest."
+            exit 1
+          fi
+
+          asset_url=$(node <<'NODE'
+          (async () => {
+            const apiBase = (process.env.GITHUB_API_URL || "https://api.github.com").replace(/\/$/, "");
+            const response = await fetch(`${apiBase}/repos/${process.env.GITHUB_REPOSITORY}/releases?per_page=30`, {
+              headers: {
+                Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28"
+              },
+              signal: AbortSignal.timeout(20000)
+            });
+            if (!response.ok) throw new Error(`Cannot list releases: HTTP ${response.status}.`);
+            const releases = await response.json();
+            const release = releases.find((item) => item.tag_name === "ovh-report-bundle");
+            if (!release) throw new Error("Draft release ovh-report-bundle not found.");
+            const asset = (release.assets || []).find((item) => item.name === process.env.BUNDLE_NAME);
+            if (!asset) throw new Error(`Asset ${process.env.BUNDLE_NAME} not found in ovh-report-bundle.`);
+            process.stdout.write(asset.url);
+          })().catch((error) => { console.error(error.message); process.exit(1); });
+          NODE
+          )
+
+          curl --fail --silent --show-error --location \
+            --max-time 120 \
+            --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+            --header "Accept: application/octet-stream" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            --output bundle.tar.gz \
+            "$asset_url"
+
+          actual_sha=$(sha256sum bundle.tar.gz | awk '{print $1}')
+          if [[ "$actual_sha" != "$BUNDLE_SHA256" ]]; then
+            echo "::error::Bundle checksum mismatch: expected $BUNDLE_SHA256, got $actual_sha"
+            exit 1
+          fi
+
+          mkdir -p output
+          tar --no-same-owner --no-same-permissions -xzf bundle.tar.gz -C output
+          test -s output/rentcars-report.html
+          test -s output/rentcars-report-meta.json
+          test -s output/rentcars-notification-body.txt
+
+          node -e '
+            const fs = require("fs");
+            const meta = JSON.parse(fs.readFileSync("output/rentcars-report-meta.json", "utf8"));
+            if (meta.report_profile !== process.env.REPORT_PROFILE) {
+              throw new Error(`Profile mismatch: ${meta.report_profile} !== ${process.env.REPORT_PROFILE}`);
+            }
+            if (String(meta.run_id) !== String(process.env.OVH_RUN_ID)) {
+              throw new Error(`Run ID mismatch: ${meta.run_id} !== ${process.env.OVH_RUN_ID}`);
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `access_denied=${meta.access_denied === true}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `successful_checks=${Number(meta.successful_check_count || 0)}\n`);
+          '
+
+      - name: Set artifact name
+        id: artifact
+        shell: bash
+        run: echo "name=rentcars-ovh-${REPORT_PROFILE}-${GITHUB_RUN_NUMBER}-attempt-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload OVH report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: |
+            output/rentcars-results-latest.json
+            output/rentcars-report.html
+            output/rentcars-report-meta.json
+            output/rentcars-summary.xlsx
+            output/rentcars-notification-body.txt
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Check report freshness
+        id: freshness
+        shell: bash
+        run: node src/rentcars/pagesSite.js
+
+      - name: Configure GitHub Pages
+        if: steps.freshness.outputs.publish == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload GitHub Pages artifact
+        if: steps.freshness.outputs.publish == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          name: github-pages-attempt-${{ github.run_attempt }}
+          path: pages
+
+      - name: Deploy GitHub Pages
+        id: pages-deploy-first
+        if: steps.freshness.outputs.publish == 'true'
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-attempt-${{ github.run_attempt }}
+
+      - name: Wait before retrying GitHub Pages deployment
+        if: steps.pages-deploy-first.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Retry GitHub Pages deployment
+        id: pages-deploy-retry
+        if: steps.pages-deploy-first.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-attempt-${{ github.run_attempt }}
+
+      - name: Confirm GitHub Pages deployment
+        id: pages-deployment
+        if: steps.pages-deploy-first.outcome == 'success' || steps.pages-deploy-retry.outcome == 'success'
+        shell: bash
+        env:
+          PAGE_URL: ${{ steps.pages-deploy-first.outputs.page_url || steps.pages-deploy-retry.outputs.page_url }}
+        run: echo "page_url=${PAGE_URL}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify published report slots
+        if: steps.pages-deployment.outcome == 'success'
+        shell: bash
+        run: node src/rentcars/pagesSite.js --verify
+
+  notify:
+    name: Notify Telegram about OVH RentCars.pl run
+    needs: publish
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pages: read
+
+    steps:
+      - name: Download notification details
+        if: needs.publish.outputs.artifact_name != ''
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ${{ needs.publish.outputs.artifact_name }}
+          path: notification-input
+
+      - name: Send Telegram notification
+        shell: bash
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT_PROFILE: ${{ inputs.report_profile }}
+          OVH_RUN_ID: ${{ inputs.ovh_run_id }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          FRESHNESS_PUBLISH: ${{ needs.publish.outputs.freshness_publish }}
+          ACCESS_DENIED: ${{ needs.publish.outputs.access_denied }}
+          SUCCESSFUL_CHECKS: ${{ needs.publish.outputs.successful_checks }}
+        run: |
+          if [[ -z "$TELEGRAM_BOT_TOKEN" || -z "$TELEGRAM_CHAT_ID" ]]; then
+            echo "::error::Telegram secrets are missing."
+            exit 1
+          fi
+
+          if [[ -s notification-input/rentcars-notification-body.txt ]]; then
+            message=$(<notification-input/rentcars-notification-body.txt)
+          else
+            printf -v message 'RentCars.pl (OVH): przebieg zakończony – brak szczegółów (publish=%s).' "$PUBLISH_RESULT"
+          fi
+
+          if [[ "$FRESHNESS_PUBLISH" != "true" && ( "$ACCESS_DENIED" == "true" || "$SUCCESSFUL_CHECKS" == "0" ) ]]; then
+            message+=$'\n\nPoprzedni poprawny raport na stronie pozostał bez zmian.\n'
+          else
+            pages_info_path="${RUNNER_TEMP}/rentcars-pages-info.json"
+            metadata_path="${RUNNER_TEMP}/rentcars-report-meta.json"
+            html_path="${RUNNER_TEMP}/rentcars-current-report.html"
+            pages_url=""
+            page_url=""
+            if pages_status=$(curl --silent --show-error --max-time 10 \
+              --output "$pages_info_path" \
+              --write-out "%{http_code}" \
+              --header "Accept: application/vnd.github+json" \
+              --header "Authorization: Bearer ${GITHUB_TOKEN}" \
+              --header "X-GitHub-Api-Version: 2022-11-28" \
+              "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}/pages"); then
+              if [[ "$pages_status" == "200" ]]; then
+                if pages_url=$(PAGES_INFO_PATH="$pages_info_path" node -e '
+                  const fs = require("fs");
+                  const payload = JSON.parse(fs.readFileSync(process.env.PAGES_INFO_PATH, "utf8"));
+                  const url = new URL(String(payload.html_url || ""));
+                  if (url.protocol !== "https:") process.exit(1);
+                  process.stdout.write(url.toString().replace(/\/$/, ""));
+                '); then
+                  pages_url="${pages_url%/}/"
+                fi
+              fi
+            fi
+
+            max_checks=18
+            if [[ -n "$pages_url" && -s notification-input/rentcars-report.html ]]; then
+              profile_url="${pages_url}${REPORT_PROFILE}/"
+              for ((attempt = 1; attempt <= max_checks; attempt++)); do
+                rm -f "$metadata_path"
+                if metadata_status=$(curl --silent --show-error --max-time 5 \
+                  --output "$metadata_path" \
+                  --write-out "%{http_code}" \
+                  "${profile_url}report-meta.json?run=${OVH_RUN_ID}&check=${attempt}"); then
+                  if [[ "$metadata_status" == "200" ]] \
+                    && META_PATH="$metadata_path" EXPECTED_RUN_ID="$OVH_RUN_ID" node -e '
+                      const fs = require("fs");
+                      const metadata = JSON.parse(fs.readFileSync(process.env.META_PATH, "utf8"));
+                      process.exit(String(metadata.run_id || "") === process.env.EXPECTED_RUN_ID ? 0 : 1);
+                    '; then
+                    if html_status=$(curl --silent --show-error --max-time 5 \
+                      --output "$html_path" \
+                      --write-out "%{http_code}" \
+                      "${profile_url}report.html?run=${OVH_RUN_ID}&check=${attempt}"); then
+                      if [[ "$html_status" == "200" ]] \
+                        && grep --fixed-strings --quiet '<meta name="rentcars-report-metadata-version" content="1">' "$html_path" \
+                        && cmp --silent notification-input/rentcars-report.html "$html_path"; then
+                        page_url="$profile_url"
+                        break
+                      fi
+                    fi
+                  fi
+                fi
+                if [[ "$attempt" -lt "$max_checks" ]]; then
+                  sleep 10
+                fi
+              done
+            fi
+
+            if [[ -n "$page_url" ]]; then
+              printf -v section '\n\nRaport:\n%sreport.html\n' "$page_url"
+            else
+              printf -v section '\n\nRaport nie trafił na stronę. Napisz do Bartka, żeby sprawdził i opublikował.\n'
+            fi
+            message+="$section"
+          fi
+
+          curl --fail --show-error --silent \
+            --max-time 15 \
+            --retry 3 \
+            --retry-delay 3 \
+            --retry-all-errors \
+            --request POST \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=${message}" \
+            --data-urlencode "disable_web_page_preview=true"

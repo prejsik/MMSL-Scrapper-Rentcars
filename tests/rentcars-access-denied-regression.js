@@ -50,10 +50,11 @@ function scraperWithStatuses(statuses) {
 const target = { requestedLocation: "Krakow", location: "Kraków, Lotnisko-Balice", value: "2",
   sortOrder: "price_insurance", priceMode: "insurance" };
 
-test("a missing direct search page goes straight to the form without waiting for results on it", async () => {
-  const fixture = scraperWithStatuses([404, 200]);
+test("the scraper goes straight to the homepage form without probing dead /search/<uuid> URLs", async () => {
+  const fixture = scraperWithStatuses([200]);
   const outcome = await fixture.scraper.runSingleLocation(fixture.browser, target);
   assert.equal(outcome.ok, true);
+  assert.deepEqual(fixture.visited, ["https://rentcars.pl"]);
   assert.equal(fixture.calls.form, 1);
   assert.equal(fixture.calls.waits, 1);
 });
@@ -88,31 +89,96 @@ const success = () => {
   return { ok: true, results: [offer], cheapest: offer, mmCoverageComplete: true, rankingCoverageComplete: true };
 };
 
-test("a fully denied scenario is not retried, a single denial next to successes is", async (t) => {
+test("any HTTP 403 immediately stops remaining airports without retrying or fabricating successes", async (t) => {
   const blocked = await runWithOutcomes(t, denied);
-  assert.deepEqual(blocked.calls, { A: 1, B: 1 });
+  assert.deepEqual(blocked.calls, { A: 1, B: 0 });
   assert.equal(blocked.result.accessDenied, true);
+  assert.equal(blocked.result.successfulCheckCount, 0);
+  assert.equal(blocked.result.failedCheckCount, 1);
+  assert.equal(blocked.result.skippedCheckCount, 1);
+  assert.equal(blocked.result.expectedTargets[0].status, "failed");
+  assert.equal(blocked.result.expectedTargets[1].status, "skipped");
   t.mock.restoreAll();
-  const transient = await runWithOutcomes(t, (location, call) => location === "B" && call === 1 ? denied() : success());
-  assert.deepEqual(transient.calls, { A: 1, B: 2 });
-  assert.equal(transient.result.accessDenied, false);
-  assert.equal(transient.result.successfulCheckCount, 2);
+
+  const partialDenied = await runWithOutcomes(t, (location) => location === "A" ? success() : denied());
+  assert.deepEqual(partialDenied.calls, { A: 1, B: 1 });
+  assert.equal(partialDenied.result.accessDenied, true);
+  assert.equal(partialDenied.result.successfulCheckCount, 1);
+  assert.equal(partialDenied.result.failedCheckCount, 1);
+
+  const { buildScenarioPayload } = require("../src/rentcars/run");
+  const scenarioPayload = buildScenarioPayload({
+    config: { sortOrders: ["price_insurance"] },
+    scenarioConfig: { pickupDate: "2027-01-12", pickupTime: "10:00", dropoffDate: "2027-01-14", dropoffTime: "10:00", baseUrl: "https://rentcars.pl" },
+    durationDays: 2,
+    results: blocked.result.results,
+    failures: blocked.result.failures,
+    expectedTargets: blocked.result.expectedTargets,
+    successfulCheckCount: blocked.result.successfulCheckCount
+  });
+  assert.equal(scenarioPayload.successful_check_count, 0);
+  assert.equal(scenarioPayload.failed_check_count, 1);
+  assert.equal(scenarioPayload.missing_check_count, 1);
+  assert.equal(scenarioPayload.run_status, "partial");
+
+  const merged = mergePayloads([{ file: "a.json", payload: { access_denied: true, expected_scenario_count: 1, expected_check_count: 2, scenarios: [scenarioPayload] } }]);
+  assert.equal(merged.successful_check_count, 0);
+  assert.equal(merged.failed_check_count, 1);
+  assert.equal(merged.missing_check_count, 1);
 });
 
 const timeout = () => ({ ok: false, error: new Error("page.goto: Timeout 30000ms exceeded.") });
 
-test("a refusal next to timeouts still retries, and a refusal of every retry stops the run", async (t) => {
-  const recovered = await runWithOutcomes(t, (location, call) => call > 1 ? success() : location === "A" ? denied() : timeout());
-  assert.deepEqual(recovered.calls, { A: 2, B: 2 });
-  assert.equal(recovered.result.accessDenied, false);
-  t.mock.restoreAll();
+test("a refusal during retry immediately stops without further retries, and sequential mode reuses one browser context", async (t) => {
   const late = await runWithOutcomes(t, (_location, call) => call === 1 ? timeout() : denied());
-  assert.deepEqual(late.calls, { A: 2, B: 2 });
+  assert.deepEqual(late.calls, { A: 2, B: 1 });
   assert.equal(late.result.accessDenied, true);
+  t.mock.restoreAll();
+
+  let contextsCreated = 0;
+  const contextOptions = [];
+  const sharedBrowser = {
+    newContext: async (opts) => {
+      contextsCreated += 1;
+      contextOptions.push(opts);
+      return {
+        addCookies: async () => {},
+        route: async () => {},
+        newPage: async () => ({
+          mainFrame: () => ({}),
+          goto: async () => response(200),
+          setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on() {}, close: async () => {}, url: () => "https://rentcars.pl"
+        }),
+        close: async () => {}
+      };
+    },
+    close: async () => {}
+  };
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-shared-ctx-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const scraper = new RentCarsScraper({
+    baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 1000, transmission: "any",
+    locationConcurrency: 1, sortOrders: ["price_insurance"], artifactsDir: directory,
+    pickupDate: "2027-01-12", dropoffDate: "2027-01-14", pickupTime: "10:00", dropoffTime: "10:00"
+  });
+  scraper.resolveLocationSearchTargets = async () => [{ location: "A", value: "1" }, { location: "B", value: "2" }];
+  scraper.acceptCookies = async () => {};
+  scraper.dismissObstructiveOverlays = async () => {};
+  scraper.fillSearchForm = async () => {};
+  scraper.submitSearch = async () => {};
+  scraper.waitForResults = async () => {};
+  scraper.waitForCollectorOffers = async () => {};
+  scraper.collectOffersFromCurrentPage = async () => [{ provider: "A", totalPrice: 200, currency: "PLN", priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
+  scraper.loadAdditionalResultPages = async () => ({ mmCoverageComplete: true, rankingCoverageComplete: true });
+  const runResult = await scraper.run({ browser: sharedBrowser });
+  assert.equal(runResult.successfulCheckCount, 2);
+  assert.equal(contextsCreated, 1, "sequential checks must reuse a single BrowserContext (PHPSESSID)");
+  assert.equal(contextOptions[0].locale, "pl-PL");
+  assert.equal(contextOptions[0].userAgent, "MMCarsRental-PriceMonitor/1.0");
 });
 
 test("a refused form submission is reported as a refusal, not a timeout", async () => {
-  const fixture = scraperWithStatuses([404, 200]);
+  const fixture = scraperWithStatuses([200]);
   fixture.scraper.submitSearch = async () => {
     fixture.emitNavigation(403);
     throw new Error("Search submission timed out waiting for RentCars.pl results.");
@@ -121,11 +187,11 @@ test("a refused form submission is reported as a refusal, not a timeout", async 
   assert.equal(outcome.error.accessDenied, true);
 });
 
-test("safe mode returns to the home page after a missing direct search page", async () => {
-  const fixture = scraperWithStatuses([200, 404, 200]);
+test("safe mode loads the home page directly once without probing /search", async () => {
+  const fixture = scraperWithStatuses([200]);
   fixture.scraper.config.speedMode = "safe";
   assert.equal((await fixture.scraper.runSingleLocation(fixture.browser, target)).ok, true);
-  assert.equal(fixture.visited.at(-1), "https://rentcars.pl");
+  assert.deepEqual(fixture.visited, ["https://rentcars.pl"]);
 });
 
 test("the runner stops after the first denied scenario and marks the JSON", async (t) => {

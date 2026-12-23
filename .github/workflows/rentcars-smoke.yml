@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - ".github/workflows/rentcars-*.yml"
+      - "ops/ovh/**"
       - "src/rentcars/**"
       - "tests/**"
       - "rentcars.config.example.json"
@@ -17,10 +18,10 @@ permissions:
 
 jobs:
   smoke:
-    name: One-day RentCars.pl smoke test
+    name: RentCars unit and regression tests
     # Playwright in the lockfile does not support Ubuntu 26.04.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -35,55 +36,8 @@ jobs:
       - name: Install Node dependencies
         run: npm ci
 
-      - name: Run RentCars tests
-        run: npm test
-
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Run one-day smoke scraper
-        id: scraper
-        shell: bash
-        run: |
-          mkdir -p output
-          start_date="$(TZ=Europe/Warsaw date -d tomorrow +%F)"
-          set +e
-          timeout --kill-after=30s 45m node src/rentcars/run.js \
-            --config rentcars.config.example.json \
-            --start-dates="$start_date" \
-            --durations-days=2 \
-            --sort-orders=price_insurance \
-            --speed-mode=fast \
-            --location-concurrency=2 \
-            --timeout-ms=30000 \
-            --output-json output/rentcars-smoke.json \
-            > >(tee output/rentcars-smoke-log.txt) \
-            2> >(tee output/rentcars-smoke-error.txt >&2)
-          scraper_status=$?
-          set -e
-
-          echo "scraper_status=$scraper_status" >> "$GITHUB_OUTPUT"
-
-      - name: Validate smoke JSON
-        shell: bash
-        run: |
-          node src/rentcars/validateSmokeResult.js \
-            "${{ steps.scraper.outputs.scraper_status }}" \
-            output/rentcars-smoke.json
-
-      - name: Generate smoke report
-        run: node src/rentcars/reportHtml.js output/rentcars-smoke.json output/rentcars-smoke.html
-
-      - name: Upload smoke results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: rentcars-smoke-${{ github.run_number }}
-          path: |
-            output/rentcars-smoke.json
-            output/rentcars-smoke.html
-            output/rentcars-smoke-log.txt
-            output/rentcars-smoke-error.txt
-            artifacts/rentcars/**
-          if-no-files-found: warn
-          retention-days: 7
+      - name: Run RentCars tests
+        run: npm test

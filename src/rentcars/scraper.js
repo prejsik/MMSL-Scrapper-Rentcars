@@ -1,6 +1,5 @@
 const fs = require("fs");
 const path = require("path");
-const crypto = require("crypto");
 const { chromium } = require("playwright");
 const {
   ensureDir,
@@ -35,6 +34,7 @@ const AUTOMATIC_TRANSMISSION_PATTERN = /automatyczna|automatic|automat\b/i;
 const MANUAL_TRANSMISSION_PATTERN = /manualna|manual\b|r\u0119czna|reczna/i;
 const TRANSMISSION_FEATURE_CONTEXT_PATTERN = /skrzyn|\btransmission\b|\bgearbox\b|\bgear\s+box\b/i;
 const DAILY_RATE_PATTERN = /(?:\/\s*|\bper\s+|\bza\s+)(?:day|dzie(?:\u0144|n))(?![0-9A-Za-z_\u00c0-\u024f])/i;
+const DEFAULT_USER_AGENT = "MMCarsRental-PriceMonitor/1.0";
 const RENTCARS_SORT_OPTIONS = new Map([
   ["suggested", { order: "suggested", label: "sugerowane", priceMode: "base" }],
   ["price", { order: "price", label: "po cenie", priceMode: "base" }],
@@ -63,7 +63,10 @@ function delay(ms) {
 }
 
 function shouldRetryLocationOutcome(outcome) {
-  return outcome?.error?.accessDenied === true || /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
+  if (outcome?.error?.accessDenied === true) {
+    return false;
+  }
+  return /No offers could be extracted|No valid offers|Could not find|Could not select|was not accepted|timed?\s*out|navigation|Target page|browser has been closed/i
     .test(String(outcome?.error?.message || ""));
 }
 
@@ -99,19 +102,22 @@ class RentCarsScraper {
     this.locationCandidateCache = new Map();
   }
 
-  async run() {
+  async run(sharedResources = {}) {
     ensureDir(this.config.artifactsDir);
-    const browser = await chromium.launch(this.resolveLaunchOptions());
+    const ownsBrowser = !sharedResources.browser;
+    const browser = sharedResources.browser || await chromium.launch(this.resolveLaunchOptions());
 
     const results = [];
     const failures = [];
     let searchTargets = [];
     let outcomes = [];
     let accessDenied = false;
+    let sharedContext = sharedResources.context || null;
+    let ownsContext = false;
 
     try {
       const requestedLocations = Array.isArray(this.config.locations) ? [...this.config.locations] : [];
-      const locationTargets = await this.resolveLocationSearchTargets(browser, requestedLocations);
+      const locationTargets = await this.resolveLocationSearchTargets(browser, requestedLocations, sharedContext);
       const sortOrders = normalizeSortOrders(this.config.sortOrders);
       searchTargets = [];
       for (const locationTarget of locationTargets) {
@@ -128,11 +134,21 @@ class RentCarsScraper {
 
       const workerCount = clampPositiveInteger(this.config.locationConcurrency, 1, 1, 6);
       const boundedWorkers = Math.max(1, Math.min(workerCount, searchTargets.length || 1));
-      outcomes = new Array(searchTargets.length);
+      if (!sharedContext && boundedWorkers === 1 && typeof browser?.newContext === "function") {
+        sharedContext = await this.createBrowserContext(browser);
+        ownsContext = true;
+      }
+      const requestDelayMs = Math.max(0, Number.parseInt(this.config.requestDelayMs, 10) || 0);
+      let checksStarted = 0;
+      let accessDeniedSeen = false;
+      outcomes = new Array(searchTargets.length).fill(null);
       const runTargetIndexes = async (indexes, concurrency, attemptNumber) => {
         let nextIndex = 0;
         const workers = Array.from({ length: Math.max(1, Math.min(concurrency, indexes.length || 1)) }, async () => {
           while (true) {
+            if (accessDeniedSeen) {
+              return;
+            }
             const listIndex = nextIndex;
             nextIndex += 1;
             if (listIndex >= indexes.length) {
@@ -144,11 +160,22 @@ class RentCarsScraper {
             if (attemptNumber > 1) {
               console.log(`RETRY ${attemptNumber - 1}/2 ${formatSearchTarget(target)} -> ${outcomes[targetIndex]?.error?.message || "failed"}`);
               await delay(1000 * attemptNumber + Math.floor(Math.random() * 500));
+            } else if (checksStarted > 0 && requestDelayMs > 0) {
+              await delay(requestDelayMs);
             }
-            outcomes[targetIndex] = {
-              ...await this.runSingleLocation(browser, target),
+            if (accessDeniedSeen) {
+              return;
+            }
+            checksStarted += 1;
+            const outcome = {
+              ...await this.runSingleLocation(browser, target, concurrency === 1 ? sharedContext : null),
               attemptCount: attemptNumber
             };
+            outcomes[targetIndex] = outcome;
+            if (outcome?.error?.accessDenied) {
+              accessDeniedSeen = true;
+              return;
+            }
           }
         });
         await Promise.all(workers);
@@ -156,8 +183,8 @@ class RentCarsScraper {
 
       await runTargetIndexes(searchTargets.map((_, index) => index), boundedWorkers, 1);
       for (let attemptNumber = 2; attemptNumber <= 3; attemptNumber += 1) {
-        // Every airport refused means a block; next to other outcomes a refusal may be transient.
-        if (outcomes.every((outcome) => outcome?.error?.accessDenied)) {
+        // Any HTTP 403/429 stops immediately without retrying.
+        if (accessDeniedSeen) {
           break;
         }
         const retryIndexes = outcomes
@@ -167,16 +194,18 @@ class RentCarsScraper {
         if (!retryIndexes.length) {
           break;
         }
-        await runTargetIndexes(retryIndexes, 2, attemptNumber);
+        await runTargetIndexes(retryIndexes, Math.min(boundedWorkers, 2), attemptNumber);
       }
-      accessDenied = outcomes.some((outcome) => outcome?.error?.accessDenied)
-        && !outcomes.some((outcome) => outcome?.ok);
+      accessDenied = accessDeniedSeen || outcomes.some((outcome) => outcome?.error?.accessDenied);
 
       for (let index = 0; index < searchTargets.length; index += 1) {
         const target = searchTargets[index];
         const outcome = outcomes[index];
         const targetLabel = formatSearchTarget(target);
         if (!outcome) {
+          if (accessDenied) {
+            continue;
+          }
           failures.push(searchTargetFailure(target, "Unknown scraper failure.", 1));
           console.log(`ERR ${targetLabel} -> Unknown scraper failure.`);
           continue;
@@ -194,7 +223,12 @@ class RentCarsScraper {
         console.log(`ERR ${targetLabel} -> ${outcome.error.message}`);
       }
     } finally {
-      await closeBrowserWithTimeout(browser);
+      if (ownsContext && sharedContext) {
+        await sharedContext.close?.().catch(() => {});
+      }
+      if (ownsBrowser) {
+        await closeBrowserWithTimeout(browser);
+      }
     }
 
     return {
@@ -208,13 +242,49 @@ class RentCarsScraper {
         sortOrder: target.sortOrder,
         sortLabel: target.sortLabel,
         priceMode: target.priceMode,
+        status: outcomes[index]?.ok === true
+          ? "ok"
+          : outcomes[index]
+            ? "failed"
+            : "skipped",
         mmCoverageComplete: outcomes[index]?.ok === true
           && outcomes[index]?.mmCoverageComplete === true,
         rankingCoverageComplete: outcomes[index]?.ok === true
           && outcomes[index]?.rankingCoverageComplete === true
       })),
       successfulCheckCount: outcomes.filter((outcome) => outcome?.ok).length,
-      failedCheckCount: failures.length
+      failedCheckCount: failures.length,
+      skippedCheckCount: outcomes.filter((outcome) => !outcome).length
+    };
+  }
+
+  resolveUserAgent() {
+    return normalizeWhitespace(this.config.userAgent) || DEFAULT_USER_AGENT;
+  }
+
+  async createBrowserContext(browser) {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 1200 },
+      locale: "pl-PL",
+      userAgent: this.resolveUserAgent()
+    });
+    await this.configureContext(context);
+    return context;
+  }
+
+  async launchSharedSession() {
+    const browser = await chromium.launch(this.resolveLaunchOptions());
+    const workerCount = clampPositiveInteger(this.config.locationConcurrency, 1, 1, 6);
+    const context = workerCount === 1 ? await this.createBrowserContext(browser) : null;
+    return {
+      browser,
+      context,
+      close: async () => {
+        if (context) {
+          await context.close?.().catch(() => {});
+        }
+        await closeBrowserWithTimeout(browser);
+      }
     };
   }
 
@@ -238,7 +308,7 @@ class RentCarsScraper {
     return options;
   }
 
-  async resolveLocationSearchTargets(browser, requestedLocations) {
+  async resolveLocationSearchTargets(browser, requestedLocations, sharedContext = null) {
     const fallbackTargets = makeAirportOnlyFallbackTargets(requestedLocations);
     if (!/rentcars\.pl/i.test(this.config.baseUrl)) {
       return fallbackTargets;
@@ -249,11 +319,8 @@ class RentCarsScraper {
       return staticAirportTargets;
     }
 
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 1200 },
-      locale: "pl-PL"
-    });
-    await this.configureContext(context);
+    const ownsContext = !sharedContext;
+    const context = sharedContext || await this.createBrowserContext(browser);
 
     const page = await context.newPage();
     page.setDefaultTimeout(this.config.timeoutMs);
@@ -294,19 +361,18 @@ class RentCarsScraper {
 
       return targets.length ? targets : fallbackTargets;
     } finally {
-      await context.close().catch(() => {});
+      if (ownsContext) {
+        await context.close?.().catch(() => {});
+      } else {
+        await page.close?.().catch(() => {});
+      }
     }
   }
 
-  async runSingleLocation(browser, targetInput) {
+  async runSingleLocation(browser, targetInput, sharedContext = null) {
     const target = makeLocationTarget(targetInput);
-    const location = target.location;
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 1200 },
-      locale: "en-US"
-    });
-
-    await this.configureContext(context);
+    const ownsContext = !sharedContext;
+    const context = sharedContext || await this.createBrowserContext(browser);
 
     const page = await context.newPage();
     page.setDefaultTimeout(this.config.timeoutMs);
@@ -326,46 +392,36 @@ class RentCarsScraper {
     });
 
     try {
-      let homepagePrepared = false;
-      if (!this.isFastMode()) {
-        assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
-        await this.acceptCookies(page);
-        await this.dismissObstructiveOverlays(page);
-        homepagePrepared = true;
+      assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
+      await this.acceptCookies(page);
+      await this.dismissObstructiveOverlays(page);
+
+      await this.fillSearchForm(page, target);
+      await this.submitSearch(page);
+      const submitDenied = accessDeniedError(lastPageStatus);
+      if (submitDenied) {
+        throw submitDenied;
       }
-
-      const directSearch = await this.tryDirectSearchFlow(page, target, responseCollector);
-      let offers = directSearch.offers;
-      let coverage = directSearch;
-
-      if (!offers.length) {
-        // The direct search (used when the airport ID is known) has left the home page.
-        if (!homepagePrepared || target.value) {
-          assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
-          await this.acceptCookies(page);
-          await this.dismissObstructiveOverlays(page);
-          homepagePrepared = true;
+      await this.ensureConfiguredSearchPeriod(page);
+      await this.waitForResults(page);
+      if (this.prefersAutomaticTransmission()) {
+        responseCollector.clear();
+        if (await this.applyAutomaticTransmissionFilter(page)) {
+          console.log(`FLT ${formatSearchTarget(target)} -> automatic transmission`);
         }
-
-        await this.fillSearchForm(page, target);
-        await this.submitSearch(page);
-        await this.ensureConfiguredSearchPeriod(page);
-        await this.waitForResults(page);
-        if (this.prefersAutomaticTransmission()) {
-          responseCollector.clear();
-          if (await this.applyAutomaticTransmissionFilter(page)) {
-            console.log(`FLT ${formatSearchTarget(target)} -> automatic transmission`);
-          }
-        }
-        await this.waitForCollectorOffers(responseCollector, this.collectorWaitTimeoutMs());
-
-        const pageOffers = await this.collectOffersFromCurrentPage(page, target);
-        coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers);
-        offers = dedupeOffers([
-          ...responseCollector.getOffers(),
-          ...pageOffers
-        ]);
       }
+      await this.waitForCollectorOffers(responseCollector, this.collectorWaitTimeoutMs());
+
+      const pageOffers = await this.collectOffersFromCurrentPage(page, target);
+      const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers);
+      const lateDenied = accessDeniedError(lastPageStatus);
+      if (lateDenied) {
+        throw lateDenied;
+      }
+      const offers = dedupeOffers([
+        ...responseCollector.getOffers(),
+        ...pageOffers
+      ]);
       if (!offers.length) {
         throw new Error("No offers could be extracted from the results page.");
       }
@@ -409,7 +465,11 @@ class RentCarsScraper {
       // Covers a refusal of the submitted form, which otherwise looks like a timeout.
       return { ok: false, error: accessDeniedError(lastPageStatus) || error };
     } finally {
-      await context.close().catch(() => {});
+      if (ownsContext) {
+        await context.close?.().catch(() => {});
+      } else {
+        await page.close?.().catch(() => {});
+      }
     }
   }
 
@@ -458,96 +518,6 @@ class RentCarsScraper {
 
       await route.continue().catch(() => {});
     });
-  }
-
-  async tryDirectSearchFlow(page, location, collector) {
-    const target = makeLocationTarget(location);
-    if (!/rentcars\.pl/i.test(this.config.baseUrl) || !target.value) {
-      return { offers: [], mmCoverageComplete: false, rankingCoverageComplete: false };
-    }
-
-    const origin = new URL(this.config.baseUrl).origin;
-    const searchUrl = this.buildDirectSearchUrl(origin, target.value);
-    let response = null;
-    const loaded = await page
-      .goto(searchUrl, { waitUntil: "domcontentloaded", timeout: this.config.timeoutMs })
-      .then((result) => {
-        response = result;
-        return true;
-      })
-      .catch(() => false);
-    assertAccessAllowed(response);
-
-    // RentCars.pl answers this address with 404; its URL alone looks like a results page.
-    if (!loaded || response?.status() >= 400 || !(await this.looksLikeSearchPage(page))) {
-      return { offers: [], mmCoverageComplete: false, rankingCoverageComplete: false };
-    }
-
-    await this.waitForResults(page);
-    if (this.prefersAutomaticTransmission()) {
-      collector.clear();
-      if (await this.applyAutomaticTransmissionFilter(page)) {
-        console.log(`FLT ${formatSearchTarget(target)} -> automatic transmission`);
-      }
-    }
-    await this.waitForCollectorOffers(collector, this.collectorWaitTimeoutMs());
-
-    const pageOffers = await this.collectOffersFromCurrentPage(page, target);
-    const coverage = await this.loadAdditionalResultPages(page, target, collector, pageOffers);
-    return {
-      offers: dedupeOffers([
-        ...collector.getOffers(),
-        ...pageOffers
-      ]),
-      ...coverage
-    };
-  }
-
-  async resolveLocationCandidates(page, location) {
-    const cacheKey = normalizeWhitespace(location).toLowerCase();
-    if (this.locationCandidateCache.has(cacheKey)) {
-      return [...this.locationCandidateCache.get(cacheKey)];
-    }
-
-    const baseUrl = new URL(this.config.baseUrl);
-    const endpoint = `${baseUrl.origin}/api/v2/autocomplete?location=${encodeURIComponent(location)}`;
-    const response = await page.request.get(endpoint).catch(() => null);
-    if (!response || !response.ok()) {
-      return [];
-    }
-
-    const payload = await response.json().catch(() => null);
-    const rawCandidates = Array.isArray(payload?.result) ? payload.result : [];
-
-    const normalizedLocation = normalizeWhitespace(location).toLowerCase();
-    const allLocations = rawCandidates.filter((item) => /all locations/i.test(String(item.place || "")));
-    const cityMatches = rawCandidates.filter((item) => normalizeWhitespace(item.city).toLowerCase().includes(normalizedLocation));
-    const exactMatches = rawCandidates.filter((item) => normalizeWhitespace(item.place).toLowerCase().includes(normalizedLocation));
-
-    const candidates = [
-      ...allLocations,
-      ...cityMatches,
-      ...exactMatches,
-      ...rawCandidates
-    ];
-    this.locationCandidateCache.set(cacheKey, candidates);
-    return [...candidates];
-  }
-
-  buildDirectSearchUrl(origin, placeId) {
-    const sqPayload = {
-      PickupLocationId: placeId,
-      DropOffLocationId: placeId,
-      PickupDateTime: `${this.config.pickupDate}T${this.config.pickupTime}:00`,
-      DropOffDateTime: `${this.config.dropoffDate}T${this.config.dropoffTime}:00`,
-      ResidenceCountry: normalizeCountryCode(this.config.residenceCountry) || "PL",
-      DriverAge: Number.isFinite(this.config.driverAge) ? this.config.driverAge : 30,
-      Hash: ""
-    };
-
-    const sq = encodeSqPayload(sqPayload);
-    const guid = crypto.randomUUID();
-    return `${origin}/search/${guid}?sq=${sq}`;
   }
 
   createResponseCollector() {
@@ -687,7 +657,9 @@ class RentCarsScraper {
       return false;
     }
 
-    const hasForm = await page.locator("#form-cars-search").first().isVisible().catch(() => false);
+    const formLocator = page.locator("#form-cars-search").first();
+    await formLocator.waitFor({ state: "visible", timeout: Math.min(this.config.timeoutMs || 10000, 10000) }).catch(() => {});
+    const hasForm = await formLocator.isVisible().catch(() => false);
     if (!hasForm) {
       return false;
     }
@@ -1442,10 +1414,15 @@ class RentCarsScraper {
         }
 
         seenUrls.add(nextUrl);
+        let nextResponse = null;
         loaded = await page
           .goto(nextUrl, { waitUntil: "domcontentloaded", timeout: this.config.timeoutMs })
-          .then(() => true)
+          .then((result) => {
+            nextResponse = result;
+            return true;
+          })
           .catch(() => page.url() !== beforeUrl);
+        assertAccessAllowed(nextResponse);
       }
 
       if (!loaded) {
@@ -1614,15 +1591,6 @@ class RentCarsScraper {
 
   async ensureConfiguredSearchPeriod(page) {
     return;
-  }
-
-  async findSearchUrl(page) {
-    const current = page.url();
-    if (/\/search\/[0-9a-f-]{36}/i.test(current) && /[?&]sq=/i.test(current)) {
-      return current;
-    }
-
-    return "";
   }
 
   async looksLikeSearchPage(page) {
@@ -2100,6 +2068,9 @@ class RentCarsScraper {
   }
 
   async captureFailureArtifacts(page, targetInput) {
+    if (!this.config.artifactsDir) {
+      return;
+    }
     const target = makeLocationTarget(targetInput);
     const baseName = safeFilePart(`${target.location}-${target.sortOrder}`) || "location";
     const screenshotPath = path.join(this.config.artifactsDir, `${baseName}.png`);
@@ -2924,11 +2895,6 @@ function decodeSqPayload(rawSq) {
   } catch {
     return null;
   }
-}
-
-function encodeSqPayload(payload) {
-  const json = JSON.stringify(payload);
-  return encodeURIComponent(Buffer.from(json, "utf8").toString("base64"));
 }
 
 function normalizeCountryCode(value) {

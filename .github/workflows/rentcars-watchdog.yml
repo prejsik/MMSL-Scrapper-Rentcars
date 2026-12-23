@@ -1,14 +1,8 @@
 name: RentCars daily watchdog
 
 on:
-  schedule:
-    - cron: "30 4 * * *"
-    - cron: "30 5 * * *"
-    - cron: "30 6 * * *"
-    - cron: "30 7 * * *"
-  workflow_run:
-    workflows: ["RentCars daily run"]
-    types: [completed]
+  # Disabled automatic schedule/workflow_run retries: collection now runs sequentially
+  # on OVH (ops/ovh/) and full GitHub reruns caused traffic spikes. Manual check stays available.
   workflow_dispatch:
 
 concurrency:

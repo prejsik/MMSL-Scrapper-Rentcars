@@ -324,7 +324,7 @@ runTest("insurance mode adds a surcharge even when it exceeds the base rental pr
   assert.equal(verified.protectedPrice, 750);
 });
 
-runAsyncTest("failed direct search falls back to the RentCars search form", async () => {
+runAsyncTest("RentCars search navigates directly to the homepage form without probing /search", async () => {
   const scraper = new RentCarsScraper({
     baseUrl: "https://rentcars.pl/",
     timeoutMs: 1000,
@@ -333,18 +333,17 @@ runAsyncTest("failed direct search falls back to the RentCars search form", asyn
     maxProvidersPerLocation: 25,
     focusProviders: []
   });
-  let gotoCount = 0;
+  const visited = [];
   let formUsed = false;
   const page = {
-    goto: async () => {
-      gotoCount += 1;
-      if (gotoCount === 1) {
-        throw new Error("temporary direct navigation failure");
-      }
+    goto: async (url) => {
+      visited.push(url);
+      return { status: () => 200 };
     },
     setDefaultTimeout: () => {},
     setDefaultNavigationTimeout: () => {},
-    on: () => {}
+    on: () => {},
+    close: async () => {}
   };
   const context = {
     newPage: async () => page,
@@ -382,7 +381,7 @@ runAsyncTest("failed direct search falls back to the RentCars search form", asyn
 
   assert.equal(outcome.ok, true);
   assert.equal(formUsed, true);
-  assert.equal(gotoCount, 2);
+  assert.deepEqual(visited, ["https://rentcars.pl/"]);
 });
 
 runTest("response collector keeps equal-price automatic and manual offers", () => {
@@ -1029,14 +1028,13 @@ runTest("daily workflow marks incomplete chunks and delegates profile-aware Page
   assert.match(daily, /node src\/rentcars\/pagesSite\.js --verify/);
 });
 
-runTest("watchdog runs after the normal completion window and safely retries the complete workflow", () => {
+runTest("watchdog workflow is manual-only and preserves safe rerun guards", () => {
   const watchdog = fs.readFileSync(".github/workflows/rentcars-watchdog.yml", "utf8");
   const watchdogScript = fs.readFileSync("src/rentcars/watchdog.js", "utf8");
 
-  assert.match(watchdog, /- cron: "30 4 \* \* \*"/);
-  assert.match(watchdog, /- cron: "30 5 \* \* \*"/);
-  assert.match(watchdog, /- cron: "30 6 \* \* \*"/);
-  assert.match(watchdog, /- cron: "30 7 \* \* \*"/);
+  assert.doesNotMatch(watchdog, /- cron:/);
+  assert.doesNotMatch(watchdog, /workflow_run:/);
+  assert.match(watchdog, /^  workflow_dispatch:/m);
   assert.match(watchdog, /^  actions: write$/m);
   assert.match(watchdog, /actions\/setup-node@v4/);
   assert.match(watchdog, /node src\/rentcars\/watchdog\.js/);
