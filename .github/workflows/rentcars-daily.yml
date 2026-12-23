@@ -1,12 +1,10 @@
 name: RentCars daily run
-run-name: ${{ github.event_name == 'schedule' && github.event.schedule == '17 10 * * *' && 'RentCars daytime run' || inputs.scheduled_slot == 'daytime' && 'RentCars daytime run (OVH)' || inputs.scheduled_slot == 'night' && 'RentCars daily run (OVH)' || inputs.watchdog_recovery == 'true' && 'RentCars watchdog recovery' || 'RentCars daily run' }}
+run-name: ${{ inputs.scheduled_slot == 'daytime' && 'RentCars daytime run (OVH)' || inputs.scheduled_slot == 'night' && 'RentCars daily run (OVH)' || inputs.watchdog_recovery == 'true' && 'RentCars watchdog recovery' || 'RentCars daily run' }}
 
 on:
-  schedule:
-    - cron: "17 19 * * *"
-      timezone: "Europe/Warsaw"
-    - cron: "17 10 * * *"
-      timezone: "Europe/Warsaw"
+  # Scheduled collection runs directly on the OVH server (ops/ovh/) with a fixed IP
+  # and publishes via rentcars-publish-ovh.yml. GitHub-hosted Azure runners are kept
+  # manual-only because RentCars.pl returns HTTP 403 to Azure IP ranges.
   workflow_dispatch:
     inputs:
       locations:
@@ -447,6 +445,7 @@ jobs:
               execution_started_at: data.execution_started_at || "",
               generated_at: data.generated_at || "",
               run_status: data.run_status || "",
+              access_denied: data.access_denied === true,
               completed_scenario_count: Number(data.completed_scenario_count || 0),
               expected_scenario_count: Number(data.expected_scenario_count || 0),
               successful_check_count: Number(data.successful_check_count || 0),

@@ -149,6 +149,31 @@ test("explicit recovery replaces only the named incomplete run with a complete m
   await assert.rejects(buildSite({ ...config, ...options(restored.files), replaceRunId: "recovery" }), /recovery/i);
 });
 
+test("access-denied or zero-result runs never overwrite an existing populated report", async () => {
+  const good = candidate("afternoon", "27");
+  good.metadata.successful_check_count = 300;
+  good.metadata.access_denied = false;
+  const first = await buildSite({ ...options(), ...good });
+
+  const denied = candidate("afternoon", "28");
+  denied.metadata.successful_check_count = 0;
+  denied.metadata.access_denied = true;
+  const skippedDenied = await buildSite({ ...options(first.files), ...denied });
+  assert.equal(skippedDenied.publish, false);
+
+  const empty = candidate("afternoon", "29");
+  empty.metadata.successful_check_count = 0;
+  empty.metadata.access_denied = false;
+  const skippedEmpty = await buildSite({ ...options(first.files), ...empty });
+  assert.equal(skippedEmpty.publish, false);
+
+  const freshGood = candidate("afternoon", "30");
+  freshGood.metadata.successful_check_count = 290;
+  freshGood.metadata.access_denied = false;
+  const published = await buildSite({ ...options(first.files), ...freshGood });
+  assert.equal(published.publish, true);
+});
+
 test("post-deployment verification checks both report bodies, not just root metadata", async () => {
   const first = await buildSite({ ...options(), ...candidate("morning", "27") });
   const result = await buildSite({ ...options(first.files), ...candidate("afternoon", "28") });

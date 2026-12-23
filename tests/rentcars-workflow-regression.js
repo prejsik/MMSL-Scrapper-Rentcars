@@ -349,21 +349,15 @@ test("daily schedule retains 60 rolling dates and durations 2 through 14", () =>
   assert.equal(inputs.durations.default, "2,3,4,5,6,7,8,9,10,11,12,13,14");
 });
 
-test("19:17 and 10:17 slots keep separate horizons, titles and reports whether GitHub or OVH starts them", () => {
+test("19:17 and 10:17 slots keep separate horizons, titles and reports while GitHub schedule stays disabled", () => {
   const daily = workflow(".github/workflows/rentcars-daily.yml");
   const watchdog = require("../src/rentcars/watchdog");
-  assert.deepEqual(daily.on.schedule, [
-    { cron: "17 19 * * *", timezone: "Europe/Warsaw" },
-    { cron: "17 10 * * *", timezone: "Europe/Warsaw" }
-  ]);
+  assert.equal(daily.on.schedule, undefined, "GitHub Azure schedule must stay disabled while OVH collects");
   const slotInput = daily.on.workflow_dispatch.inputs.scheduled_slot;
   assert.deepEqual(slotInput.options, ["none", "night", "daytime"]);
   assert.equal(slotInput.default, "none");
   assert.equal(daily.env.SCHEDULE_DAYTIME_ROLLING_DAYS, "20");
   const cases = [
-    ["schedule", "17 10 * * *", {}, "RentCars daytime run", "daytime", "afternoon"],
-    ["schedule", "17 19 * * *", {}, "RentCars daily run", "night", "morning"],
-    ["schedule", "17 0 * * *", {}, "RentCars daily run", "", "morning"],
     ["workflow_dispatch", "", { scheduled_slot: "daytime" }, watchdog.OVH_DAYTIME_RUN_TITLE, "daytime", "afternoon"],
     ["workflow_dispatch", "", { scheduled_slot: "night" }, watchdog.OVH_NIGHT_RUN_TITLE, "night", "morning"],
     ["workflow_dispatch", "", { scheduled_slot: "none" }, "RentCars daily run", "", "morning"],
@@ -443,7 +437,7 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
         INPUT_LOCATIONS: "", INPUT_DURATIONS: "", INPUT_SPEED_MODE: "",
         INPUT_SORT_ORDERS: "", INPUT_LOCATION_CONCURRENCY: "" };
       delete env.REPORT_PROFILE;
-      const gateResult = spawnSync(bash, ["-eo", "pipefail", "-c", interpolate(gate.run)],
+      const gateResult = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", interpolate(gate.run)],
         { cwd: ROOT, env, encoding: "utf8" });
       assert.equal(gateResult.status, 0, gateResult.stderr);
       assert.match(fs.readFileSync(output, "utf8"), new RegExp(`should_run=${shouldRun}`), label);
@@ -473,32 +467,48 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
   }
 });
 
-test("OVH timers start both slots on time in Warsaw time with the workflow's slot names", () => {
+test("OVH timers and publish workflow run politely on OVH with reduced horizon and verified Pages deployment", () => {
   const ops = path.join(ROOT, "ops/ovh");
-  const daily = workflow(".github/workflows/rentcars-daily.yml");
+  const publish = workflow(".github/workflows/rentcars-publish-ovh.yml");
+  const { buildOvhSlotPlan } = require("../src/rentcars/ovhPlan");
+
   for (const [slot, time] of [["night", "19:17"], ["daytime", "10:17"]]) {
     const timer = fs.readFileSync(path.join(ops, `rentcars-trigger-${slot}.timer`), "utf8");
     assert.match(timer, new RegExp(`^OnCalendar=\\*-\\*-\\* ${time}:00 Europe/Warsaw$`, "m"));
     assert.match(timer, new RegExp(`^Unit=rentcars-trigger@${slot}\\.service$`, "m"));
-    assert.ok(daily.on.workflow_dispatch.inputs.scheduled_slot.options.includes(slot));
   }
-  assert.match(fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8"), /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
+  const service = fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8");
+  assert.match(service, /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
+  assert.match(service, /^TimeoutStartSec=7h$/m);
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-ovh-"));
-  try {
-    const argsPath = path.join(dir, "args.txt");
-    fs.writeFileSync(path.join(dir, "gh"), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${argsPath}"\n`, { mode: 0o755 });
-    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}` };
-    const script = path.join(ops, "rentcars-trigger.sh");
-    const ok = spawnSync("bash", [script, "daytime"], { env, encoding: "utf8" });
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.deepEqual(fs.readFileSync(argsPath, "utf8").trim().split("\n"),
-      ["workflow", "run", "rentcars-daily.yml", "--repo", "prejsik/MMSL-Scrapper-Rentcars", "--ref", "main", "-f", "scheduled_slot=daytime"]);
-    fs.rmSync(argsPath);
-    const bad = spawnSync("bash", [script, "manual"], { env, encoding: "utf8" });
-    assert.equal(bad.status, 2);
-    assert.equal(fs.existsSync(argsPath), false, "an unknown slot never starts a run");
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  const nightPlan = buildOvhSlotPlan("night", { now: "2026-12-23T18:17:00Z" });
+  assert.equal(nightPlan.reportProfile, "morning");
+  assert.equal(nightPlan.firstDate, "2026-12-24");
+  assert.equal(nightPlan.startDates.length, 21);
+  assert.deepEqual(nightPlan.durations, [2, 3, 5, 7, 14]);
+  assert.equal(nightPlan.expectedCheckCount, 1050);
+  assert.equal(nightPlan.locationConcurrency, 1);
+  assert.equal(nightPlan.userAgent, "MMCarsRental-PriceMonitor/1.0");
+
+  const daytimePlan = buildOvhSlotPlan("daytime", { now: "2026-12-23T09:17:00Z" });
+  assert.equal(daytimePlan.reportProfile, "afternoon");
+  assert.equal(daytimePlan.firstDate, "2026-12-24");
+  assert.equal(daytimePlan.startDates.length, 10);
+  assert.deepEqual(daytimePlan.durations, [2, 3, 7]);
+  assert.equal(daytimePlan.expectedCheckCount, 300);
+  assert.equal(daytimePlan.locationConcurrency, 1);
+
+  assert.deepEqual(publish.on.workflow_dispatch.inputs.report_profile.options, ["morning", "afternoon"]);
+  assert.equal(publish.jobs.publish.environment.name, "github-pages");
+  const extractStep = publish.jobs.publish.steps.find((step) => step.id === "extract");
+  assert.match(extractStep.run, /sha256sum/);
+  assert.match(extractStep.run, /ovh-report-bundle/);
+  assert.ok(publish.jobs.publish.steps.some((step) => step.uses === "actions/deploy-pages@v4"));
+  assert.ok(publish.jobs.notify.steps.some((step) => step.name === "Send Telegram notification"));
+
+  const script = path.join(ops, "rentcars-trigger.sh");
+  const bad = spawnSync("bash", [script, "manual"], { encoding: "utf8" });
+  assert.equal(bad.status, 2);
 });
 
 test("notification formatter preserves blank lines and alerts only when MM is absent for the whole date", () => {
@@ -679,24 +689,19 @@ test("smoke validation accepts a complete zero-error result", () => {
   }
 });
 
-test("smoke workflow validates JSON before rendering a report", () => {
+test("smoke workflow runs npm test on push without hitting RentCars.pl from GitHub Actions", () => {
   const smoke = workflow(".github/workflows/rentcars-smoke.yml");
   const steps = smoke.jobs.smoke.steps;
-  const scrapeIndex = steps.findIndex((step) => step.name === "Run one-day smoke scraper");
-  const validateIndex = steps.findIndex((step) => step.name === "Validate smoke JSON");
-  const reportIndex = steps.findIndex((step) => step.name === "Generate smoke report");
-
-  assert.ok(scrapeIndex >= 0 && validateIndex > scrapeIndex && reportIndex > validateIndex);
-  assert.match(steps[scrapeIndex].run, /scraper_status=.*GITHUB_OUTPUT/s);
-  assert.match(steps[validateIndex].run, /validateSmokeResult\.js/);
-  assert.match(steps[validateIndex].run, /steps\.scraper\.outputs\.scraper_status/);
+  assert.ok(steps.some((step) => step.run === "npm test"));
+  assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
 });
 
-test("watchdog listens for completed daily runs and serializes recovery", () => {
+test("watchdog is manual-only so GitHub Actions does not rerun blocked Azure runs", () => {
   const watchdog = workflow(".github/workflows/rentcars-watchdog.yml");
 
-  assert.deepEqual(watchdog.on.workflow_run.workflows, ["RentCars daily run"]);
-  assert.deepEqual(watchdog.on.workflow_run.types, ["completed"]);
+  assert.equal(watchdog.on.schedule, undefined);
+  assert.equal(watchdog.on.workflow_run, undefined);
+  assert.notEqual(watchdog.on.workflow_dispatch, undefined);
   assert.equal(watchdog.concurrency.group, "rentcars-watchdog-recovery");
   assert.equal(watchdog.concurrency["cancel-in-progress"], false);
   assert.deepEqual(watchdog.permissions, { actions: "write", contents: "read" });

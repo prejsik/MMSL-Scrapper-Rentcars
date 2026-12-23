@@ -197,13 +197,23 @@ function mergeScenarioAttempts(left, right) {
   const offers = new Map();
   const latestSuccessfulAttemptByTarget = new Map();
 
+  const isTargetSuccessful = (target, attemptErrors, key) => {
+    if (target?.status === "skipped" || target?.status === "failed") {
+      return false;
+    }
+    if (target?.status === "ok") {
+      return true;
+    }
+    return !attemptErrors.has(key);
+  };
+
   attempts.forEach((attempt, attemptIndex) => {
     const attemptErrors = new Set((Array.isArray(attempt?.errors) ? attempt.errors : [])
       .map(targetKey)
       .filter(Boolean));
     for (const target of Array.isArray(attempt?.expected_targets) ? attempt.expected_targets : []) {
       const key = targetKey(target);
-      if (key && !attemptErrors.has(key)) {
+      if (key && isTargetSuccessful(target, attemptErrors, key)) {
         latestSuccessfulAttemptByTarget.set(key, attemptIndex);
       }
     }
@@ -228,7 +238,7 @@ function mergeScenarioAttempts(left, right) {
       if (successfulAttemptIndex === attemptIndex || successfulAttemptIndex === undefined) {
         expectedTargets.set(key, target);
       }
-      if (!attemptErrors.has(key)) {
+      if (isTargetSuccessful(target, attemptErrors, key)) {
         successfulTargets.add(key);
       }
     }
@@ -280,15 +290,24 @@ function mergeScenarioAttempts(left, right) {
   ].filter(Boolean))];
   const rankings = rebuildScenarioRankings(mergedResults, sortOrders);
 
+  const completedCheckCount = successfulCheckCount + mergedErrors.length;
+  const missingCheckCount = Math.max(0, expectedCheckCount - completedCheckCount);
+  const mergedRunStatus = missingCheckCount > 0
+    ? "partial"
+    : mergedErrors.length
+      ? "complete_with_errors"
+      : "complete";
+
   return {
     ...base,
     expected_locations: [...new Set(mergedExpectedTargets.map((target) => target.location).filter(Boolean))].sort(),
     expected_targets: mergedExpectedTargets,
     expected_check_count: expectedCheckCount,
-    completed_check_count: successfulCheckCount + mergedErrors.length,
+    completed_check_count: completedCheckCount,
     successful_check_count: successfulCheckCount,
     failed_check_count: mergedErrors.length,
-    run_status: mergedErrors.length ? "complete_with_errors" : "complete",
+    missing_check_count: missingCheckCount,
+    run_status: mergedRunStatus,
     results: mergedResults,
     errors: mergedErrors,
     cheapest_by_location: rankings.cheapestByLocation,

@@ -98,6 +98,15 @@ async function buildSite({ profile, metadata, html, baseUrl, pagesExists = true,
   } else if (reports[profile] && newer(reports[profile].metadata, metadata)) {
     return { publish: false, files: {} };
   }
+  const candidateHasNoResults = metadata.access_denied === true
+    || (Number.isInteger(metadata.successful_check_count) && metadata.successful_check_count === 0);
+  const existingHasResults = Boolean(reports[profile])
+    && reports[profile].metadata.access_denied !== true
+    && (!Number.isInteger(reports[profile].metadata.successful_check_count)
+      || reports[profile].metadata.successful_check_count > 0);
+  if (!replaceRunId && existingHasResults && candidateHasNoResults) {
+    return { publish: false, files: {} };
+  }
   reports[profile] = { metadata, metaText: serialize(metadata), html };
   const files = {};
   const manifest = {};

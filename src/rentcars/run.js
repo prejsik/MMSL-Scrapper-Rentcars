@@ -209,7 +209,15 @@ function groupTopOffersByLocation(results, sortOrders) {
   return top3ByLocation;
 }
 
-function buildScenarioPayload({ config, scenarioConfig, durationDays, results, failures, expectedTargets = [] }) {
+function buildScenarioPayload({
+  config,
+  scenarioConfig,
+  durationDays,
+  results,
+  failures,
+  expectedTargets = [],
+  successfulCheckCount: explicitSuccessfulCheckCount
+}) {
   const mappedResults = results
     .map((row) => mapOffer(row, {
       durationDays,
@@ -249,6 +257,9 @@ function buildScenarioPayload({ config, scenarioConfig, durationDays, results, f
       sort_label: target.sortLabel || "",
       price_mode: target.priceMode || ""
     };
+    if (typeof target.status === "string" && target.status) {
+      normalized.status = target.status;
+    }
     if (typeof target.mmCoverageComplete === "boolean") {
       normalized.mm_coverage_complete = target.mmCoverageComplete;
     }
@@ -262,9 +273,25 @@ function buildScenarioPayload({ config, scenarioConfig, durationDays, results, f
     .filter(Boolean))]
     .sort((left, right) => left.localeCompare(right));
   const failedCheckCount = failures.length;
-  const expectedCheckCount = normalizedExpectedTargets.length
-    || new Set(mappedResults.map((row) => `${row.pickup_location}|${row.sort_order}`)).size + failedCheckCount;
-  const successfulCheckCount = Math.max(0, expectedCheckCount - failedCheckCount);
+  const resultTargetCount = new Set(
+    mappedResults.map((row) => `${normalizeWhitespace(row.pickup_location || row.location).toLowerCase()}|${normalizeWhitespace(row.sort_order || "suggested").toLowerCase()}`)
+  ).size;
+  const expectedCheckCount = normalizedExpectedTargets.length || (resultTargetCount + failedCheckCount);
+  const statusOkCount = normalizedExpectedTargets.some((target) => target.status)
+    ? normalizedExpectedTargets.filter((target) => target.status === "ok").length
+    : null;
+  const successfulCheckCount = Number.isInteger(explicitSuccessfulCheckCount) && explicitSuccessfulCheckCount >= 0
+    ? explicitSuccessfulCheckCount
+    : statusOkCount != null
+      ? statusOkCount
+      : resultTargetCount;
+  const completedCheckCount = successfulCheckCount + failedCheckCount;
+  const missingCheckCount = Math.max(0, expectedCheckCount - completedCheckCount);
+  const scenarioRunStatus = missingCheckCount > 0
+    ? "partial"
+    : failedCheckCount > 0
+      ? "complete_with_errors"
+      : "complete";
 
   return {
     scenario_id: `${scenarioConfig.pickupDate}-${durationDays}`,
@@ -276,10 +303,11 @@ function buildScenarioPayload({ config, scenarioConfig, durationDays, results, f
     expected_locations: expectedLocations,
     expected_targets: normalizedExpectedTargets,
     expected_check_count: expectedCheckCount,
-    completed_check_count: successfulCheckCount + failedCheckCount,
+    completed_check_count: completedCheckCount,
     successful_check_count: successfulCheckCount,
     failed_check_count: failedCheckCount,
-    run_status: failedCheckCount > 0 ? "complete_with_errors" : "complete",
+    missing_check_count: missingCheckCount,
+    run_status: scenarioRunStatus,
     sort_orders: sortOrders.map((order) => ({
       order,
       label: sortOrderLabel(order)
@@ -434,58 +462,69 @@ async function main() {
     * Math.max(1, config.sortOrders.length);
 
   let runDenied = false;
-  scenarioLoop:
-  for (const pickupDate of config.pickupDateOptions) {
-    for (const durationDays of config.durationDays) {
-      const dropoffDate = addDaysToIsoDate(pickupDate, durationDays);
-      const scenarioConfig = {
-        ...config,
-        pickupDate,
-        dropoffDate,
-        artifactsDir: path.join(config.artifactsDir, `start-${pickupDate}`, `days-${durationDays}`)
-      };
-
-      if (!runner.jsonOnly) {
-        console.log(`RentCars.pl ${pickupDate} ${config.pickupTime} -> ${dropoffDate} ${config.dropoffTime} (${durationDays} days)`);
-      }
-
-      const scraper = new RentCarsScraper(scenarioConfig);
-      const { results, failures, expectedTargets, accessDenied } = await scraper.run();
-      const scenarioPayload = buildScenarioPayload({
-        config,
-        scenarioConfig,
-        durationDays,
-        results,
-        failures,
-        expectedTargets
-      });
-
-      scenarios.push(scenarioPayload);
-      if (!runner.jsonOnly) {
-        console.log(progressLine(scenarios.length, expectedScenarioCount, Date.now() - startedAtMs));
-      }
-      writePayloadSnapshot(runner, buildRootPayload({
-        config,
-        scenarios,
-        startedAt,
-        durationMs: Date.now() - startedAtMs,
-        expectedScenarioCount,
-        expectedCheckCount
-      }), runner.jsonOnly);
-
-      if (!runner.jsonOnly) {
-        printScenarioTable(scenarioPayload, config.locations);
-        if (scenarioPayload.errors.length) {
-          console.log(`Errors: ${scenarioPayload.errors.map((item) => `${item.location}: ${item.error}`).join(" | ")}`);
+  const sharedSession = await new RentCarsScraper(config).launchSharedSession();
+  const requestDelayMs = Math.max(0, Number.parseInt(config.requestDelayMs, 10) || 0);
+  try {
+    scenarioLoop:
+    for (const pickupDate of config.pickupDateOptions) {
+      for (const durationDays of config.durationDays) {
+        if (scenarios.length > 0 && requestDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, requestDelayMs));
         }
-        console.log("");
-      }
-      if (accessDenied) {
-        runDenied = true;
-        console.error("RentCars.pl denied access; the remaining scenarios were not requested.");
-        break scenarioLoop;
+        const dropoffDate = addDaysToIsoDate(pickupDate, durationDays);
+        const scenarioConfig = {
+          ...config,
+          pickupDate,
+          dropoffDate,
+          artifactsDir: path.join(config.artifactsDir, `start-${pickupDate}`, `days-${durationDays}`)
+        };
+
+        if (!runner.jsonOnly) {
+          console.log(`RentCars.pl ${pickupDate} ${config.pickupTime} -> ${dropoffDate} ${config.dropoffTime} (${durationDays} days)`);
+        }
+
+        const scraper = new RentCarsScraper(scenarioConfig);
+        const { results, failures, expectedTargets, accessDenied, successfulCheckCount } = await scraper.run(sharedSession);
+        const scenarioPayload = buildScenarioPayload({
+          config,
+          scenarioConfig,
+          durationDays,
+          results,
+          failures,
+          expectedTargets,
+          successfulCheckCount
+        });
+
+        scenarios.push(scenarioPayload);
+        if (!runner.jsonOnly) {
+          console.log(progressLine(scenarios.length, expectedScenarioCount, Date.now() - startedAtMs));
+        }
+        writePayloadSnapshot(runner, buildRootPayload({
+          config,
+          scenarios,
+          startedAt,
+          durationMs: Date.now() - startedAtMs,
+          accessDenied: accessDenied === true,
+          expectedScenarioCount,
+          expectedCheckCount
+        }), runner.jsonOnly);
+
+        if (!runner.jsonOnly) {
+          printScenarioTable(scenarioPayload, config.locations);
+          if (scenarioPayload.errors.length) {
+            console.log(`Errors: ${scenarioPayload.errors.map((item) => `${item.location}: ${item.error}`).join(" | ")}`);
+          }
+          console.log("");
+        }
+        if (accessDenied) {
+          runDenied = true;
+          console.error("RentCars.pl denied access; the remaining scenarios were not requested.");
+          break scenarioLoop;
+        }
       }
     }
+  } finally {
+    await sharedSession.close();
   }
 
   const payload = buildRootPayload({

@@ -1,8 +1,10 @@
 [Unit]
-Description=Start the RentCars %i collection on GitHub
+Description=Run the RentCars %i collection on OVH and publish report
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=7h
+Environment=RENTCARS_REPO_DIR=%h/projects/rentcars-tool
 ExecStart=%h/.local/bin/rentcars-trigger %i
