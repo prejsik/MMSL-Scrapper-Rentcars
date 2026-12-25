@@ -35,6 +35,12 @@ jobs:
     name: Publish RentCars.pl report (${{ inputs.report_profile }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # GitHub lists draft releases only to tokens with write access; with contents: read the bundle is "not found".
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
     concurrency:
       group: rentcars-pages-publication
       cancel-in-progress: false
