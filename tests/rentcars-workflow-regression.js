@@ -500,6 +500,10 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
 
   assert.deepEqual(publish.on.workflow_dispatch.inputs.report_profile.options, ["morning", "afternoon"]);
   assert.equal(publish.jobs.publish.environment.name, "github-pages");
+  // The bundle is an asset of a draft release, which GitHub shows only to tokens with write access.
+  assert.deepEqual(publish.jobs.publish.permissions, { actions: "read", contents: "write", pages: "write", "id-token": "write" });
+  assert.equal(publish.permissions.contents, "read");
+  assert.equal(publish.jobs.notify.permissions.contents, "read");
   const extractStep = publish.jobs.publish.steps.find((step) => step.id === "extract");
   assert.match(extractStep.run, /sha256sum/);
   assert.match(extractStep.run, /ovh-report-bundle/);
