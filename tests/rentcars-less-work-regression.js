@@ -84,6 +84,13 @@ test("when the confirming location recovers, the remaining ones are retried", as
   assert.equal(result.successfulCheckCount, 4);
 });
 
+test("a confirming location that times out confirms nothing, so all locations keep their retries", async (t) => {
+  const { calls } = await runCounting(t, (call) => failed(call === 5
+    ? "Search submission timed out waiting for RentCars.pl results."
+    : "No offers could be extracted from the results page."));
+  assert.equal(calls, "ABCDABCDABCD");
+});
+
 test("partial or different failures keep the usual two retries", async (t) => {
   const partial = await runCounting(t, (_call, target) => (target.location === "A" ? succeeded : failed("No offers could be extracted from the results page.")));
   assert.equal(partial.calls, "ABCDBCDBCD");

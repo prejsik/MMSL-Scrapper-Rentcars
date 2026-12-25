@@ -93,6 +93,10 @@ const BLOCKED_URL_PATTERNS = [
     .flatMap((extension) => [`*.${extension}`, `*.${extension}?*`])
 ];
 
+function isEmptyResultOutcome(outcome) {
+  return /No offers could be extracted/i.test(outcome?.error?.message || "");
+}
+
 async function closeBrowserWithTimeout(browser, timeoutMs = 5000) {
   await Promise.race([
     browser.close(),
@@ -200,10 +204,10 @@ class RentCarsScraper {
         }
         // Every location came back empty: the term has no offers (e.g. a holiday), so one location is enough to confirm.
         if (retryIndexes.length >= 3 && retryIndexes.length === searchTargets.length
-          && outcomes.every((outcome) => /No offers could be extracted/i.test(outcome.error?.message || ""))) {
+          && outcomes.every(isEmptyResultOutcome)) {
           const probeIndex = retryIndexes.shift();
           await runTargetIndexes([probeIndex], 1, attemptNumber);
-          if (!outcomes[probeIndex]?.ok) {
+          if (isEmptyResultOutcome(outcomes[probeIndex])) {
             break;
           }
         }
