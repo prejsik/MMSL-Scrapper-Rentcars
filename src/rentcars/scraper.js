@@ -84,10 +84,14 @@ function accessDeniedError(status) {
     : null;
 }
 
-function isBlockedThirdPartyResource(url) {
-  return /(?:popupsmart|smartsupp|googletagmanager|google-analytics|googleadservices|doubleclick|facebook|tiktok)\./i
-    .test(String(url || ""));
-}
+// Blocking by URL inside Chromium keeps its HTTP cache: Playwright's context.route() turns the cache off,
+// so every check downloaded and compiled about 120 scripts again.
+const BLOCKED_URL_PATTERNS = [
+  ...["popupsmart", "smartsupp", "googletagmanager", "google-analytics", "googleadservices", "doubleclick", "facebook", "tiktok"]
+    .map((host) => `*${host}.*`),
+  ...["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "ttf", "otf", "mp4", "webm", "mp3"]
+    .flatMap((extension) => [`*.${extension}`, `*.${extension}?*`])
+];
 
 async function closeBrowserWithTimeout(browser, timeoutMs = 5000) {
   await Promise.race([
@@ -194,6 +198,15 @@ class RentCarsScraper {
         if (!retryIndexes.length) {
           break;
         }
+        // Every location came back empty: the term has no offers (e.g. a holiday), so one location is enough to confirm.
+        if (retryIndexes.length >= 3 && retryIndexes.length === searchTargets.length
+          && outcomes.every((outcome) => /No offers could be extracted/i.test(outcome.error?.message || ""))) {
+          const probeIndex = retryIndexes.shift();
+          await runTargetIndexes([probeIndex], 1, attemptNumber);
+          if (!outcomes[probeIndex]?.ok) {
+            break;
+          }
+        }
         await runTargetIndexes(retryIndexes, Math.min(boundedWorkers, 2), attemptNumber);
       }
       accessDenied = accessDeniedSeen || outcomes.some((outcome) => outcome?.error?.accessDenied);
@@ -298,7 +311,8 @@ class RentCarsScraper {
     ]);
 
     const options = {
-      headless: this.config.headless
+      headless: this.config.headless,
+      args: this.isFastMode() ? ["--blink-settings=imagesEnabled=false"] : []
     };
 
     if (executablePath) {
@@ -392,6 +406,7 @@ class RentCarsScraper {
     });
 
     try {
+      await this.blockUnneededRequests(context, page);
       assertAccessAllowed(await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" }));
       await this.acceptCookies(page);
       await this.dismissObstructiveOverlays(page);
@@ -410,7 +425,7 @@ class RentCarsScraper {
           console.log(`FLT ${formatSearchTarget(target)} -> automatic transmission`);
         }
       }
-      await this.waitForCollectorOffers(responseCollector, this.collectorWaitTimeoutMs());
+      await this.waitForCollectorOffers(page, responseCollector, this.collectorWaitTimeoutMs());
 
       const pageOffers = await this.collectOffersFromCurrentPage(page, target);
       const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers);
@@ -500,24 +515,15 @@ class RentCarsScraper {
         ])
         .catch(() => {});
     }
+  }
 
-    if (!this.isFastMode()) {
+  async blockUnneededRequests(context, page) {
+    if (!this.isFastMode() || typeof context.newCDPSession !== "function") {
       return;
     }
-
-    await context.route("**/*", async (route) => {
-      const resourceType = route.request().resourceType();
-      if (isBlockedThirdPartyResource(route.request().url())) {
-        await route.abort().catch(() => {});
-        return;
-      }
-      if (resourceType === "image" || resourceType === "font" || resourceType === "media") {
-        await route.abort().catch(() => {});
-        return;
-      }
-
-      await route.continue().catch(() => {});
-    });
+    const session = await context.newCDPSession(page);
+    await session.send("Network.enable");
+    await session.send("Network.setBlockedURLs", { urls: BLOCKED_URL_PATTERNS });
   }
 
   createResponseCollector() {
@@ -1292,10 +1298,12 @@ class RentCarsScraper {
     await page.waitForTimeout(finalSettleMs);
   }
 
-  async waitForCollectorOffers(collector, timeoutMs) {
+  /** Waits for offers from network responses, unless the results are already on the page (the usual case). */
+  async waitForCollectorOffers(page, collector, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
+    const pageResult = page.locator(".car-search-result-item").first();
     while (Date.now() < deadline) {
-      if (collector.getOffers().length > 0) {
+      if (collector.getOffers().length > 0 || await pageResult.isVisible().catch(() => false)) {
         return;
       }
       await new Promise((resolve) => setTimeout(resolve, 300));
