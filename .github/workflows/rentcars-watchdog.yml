@@ -20,94 +20,25 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      - name: Check Warsaw watchdog gate
-        id: gate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
-          SOURCE_STATUS: ${{ github.event.workflow_run.status }}
-          SOURCE_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          SOURCE_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
-          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          SOURCE_TITLE: ${{ github.event.workflow_run.display_title }}
-        run: |
-          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            trusted_event=false
-            if [[ "$SOURCE_EVENT" == "schedule" ]]; then
-              trusted_event=true
-            elif [[ "$SOURCE_EVENT" == "workflow_dispatch" && "$SOURCE_TITLE" == "RentCars watchdog recovery" ]]; then
-              trusted_event=true
-            elif [[ "$SOURCE_EVENT" == "workflow_dispatch" \
-              && ( "$SOURCE_TITLE" == "RentCars daily run (OVH)" || "$SOURCE_TITLE" == "RentCars daytime run (OVH)" ) ]]; then
-              # Planned 19:17 / 10:17 slots started on time by the OVH timer.
-              trusted_event=true
-            fi
-
-            if [[ "$SOURCE_REPOSITORY" == "$GITHUB_REPOSITORY" \
-              && "$SOURCE_BRANCH" == "$DEFAULT_BRANCH" \
-              && "$SOURCE_STATUS" == "completed" \
-              && ( "$SOURCE_CONCLUSION" == "failure" || "$SOURCE_CONCLUSION" == "timed_out" ) \
-              && "$trusted_event" == "true" ]]; then
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_run=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
-
-          if [[ "$EVENT_NAME" != "schedule" ]]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          trigger_schedule="${{ github.event.schedule }}"
-          scheduled_minute="${trigger_schedule%% *}"
-          schedule_tail="${trigger_schedule#* }"
-          scheduled_hour="${schedule_tail%% *}"
-          utc_date="$(date -u +%Y-%m-%d)"
-          intended_warsaw_hour="$(TZ=Europe/Warsaw date -d "$utc_date $scheduled_hour:$scheduled_minute UTC" +%H)"
-          intended_warsaw_minute="$(TZ=Europe/Warsaw date -d "$utc_date $scheduled_hour:$scheduled_minute UTC" +%M)"
-
-          if [[ "$intended_warsaw_minute" == "30" && ( "$intended_warsaw_hour" == "06" || "$intended_warsaw_hour" == "08" ) ]]; then
-            echo "should_run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "should_run=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Checkout repository
-        if: steps.gate.outputs.should_run == 'true'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
       - name: Setup Node.js
-        if: steps.gate.outputs.should_run == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
       - name: Inspect recent RentCars daily runs
-        if: steps.gate.outputs.should_run == 'true'
         id: decision
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          WATCHDOG_MODE: ${{ github.event_name }}
           WATCHDOG_REPOSITORY: ${{ github.repository }}
           WATCHDOG_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          WATCHDOG_TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
-          WATCHDOG_TRIGGER_EVENT: ${{ github.event.workflow_run.event }}
-          WATCHDOG_TRIGGER_STATUS: ${{ github.event.workflow_run.status }}
-          WATCHDOG_TRIGGER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          WATCHDOG_TRIGGER_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          WATCHDOG_TRIGGER_CREATED_AT: ${{ github.event.workflow_run.created_at }}
-          WATCHDOG_TRIGGER_TITLE: ${{ github.event.workflow_run.display_title }}
-          WATCHDOG_TRIGGER_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          WATCHDOG_TRIGGER_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
         run: |
           inspection_key="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$(date +%s)"
           since="$(date -u -d '2 days ago' +%Y-%m-%d)"
@@ -131,7 +62,7 @@ jobs:
           echo "Watchdog decision: $decision_json"
 
       - name: Recover or report RentCars daily status
-        if: always() && steps.gate.outputs.should_run == 'true' && steps.decision.outputs.action != 'none'
+        if: always() && steps.decision.outputs.action != 'none'
         shell: bash
         env:
           ACTION: ${{ steps.decision.outputs.action }}

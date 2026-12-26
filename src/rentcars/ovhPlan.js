@@ -149,9 +149,7 @@ function main() {
       `REQUEST_DELAY_MS=${shellQuote(plan.requestDelayMs)}`,
       `MAX_ADDITIONAL_RESULT_PAGES=${shellQuote(plan.maxAdditionalResultPages)}`,
       `USER_AGENT=${shellQuote(plan.userAgent)}`,
-      `RUN_TIMEOUT=${shellQuote(plan.timeout)}`,
-      `EXPECTED_SCENARIOS=${shellQuote(plan.expectedScenarioCount)}`,
-      `EXPECTED_CHECKS=${shellQuote(plan.expectedCheckCount)}`
+      `RUN_TIMEOUT=${shellQuote(plan.timeout)}`
     ];
     process.stdout.write(`${lines.join("\n")}\n`);
     return;

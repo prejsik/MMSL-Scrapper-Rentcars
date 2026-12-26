@@ -1,6 +1,4 @@
-#!/usr/bin/env node
 
-const fs = require("fs");
 const { normalizeWhitespace, uniqueStrings } = require("./utils");
 
 function parseList(value) {
@@ -128,27 +126,6 @@ function buildMmAvailabilityAlert(payload, options = {}) {
     lines.push("", "Nie można potwierdzić - niepełne dane:", uncertainMissing.join(", "));
   }
   return lines.join("\n");
-}
-
-function main() {
-  const [inputPath, expectedStartDates, expectedDurations] = process.argv.slice(2);
-  if (!inputPath) {
-    throw new Error("Usage: node src/rentcars/telegramSummary.js INPUT_JSON START_DATES_CSV DURATIONS_CSV");
-  }
-  const payload = JSON.parse(fs.readFileSync(inputPath, "utf8"));
-  process.stdout.write(buildMmAvailabilityAlert(payload, {
-    expectedStartDates,
-    expectedDurations
-  }));
-}
-
-if (require.main === module) {
-  try {
-    main();
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  }
 }
 
 module.exports = {

@@ -30,7 +30,6 @@ function scraperWithStatuses(statuses) {
   const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 1000,
     transmission: "any", pickupDate: "2027-01-12", dropoffDate: "2027-01-15", pickupTime: "10:00", dropoffTime: "10:00" });
   const calls = { form: 0, waits: 0 };
-  scraper.configureContext = async () => {};
   scraper.acceptCookies = async () => {};
   scraper.dismissObstructiveOverlays = async () => {};
   scraper.captureFailureArtifacts = async () => {};

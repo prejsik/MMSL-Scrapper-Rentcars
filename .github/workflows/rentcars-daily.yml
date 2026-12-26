@@ -1,5 +1,5 @@
 name: RentCars daily run
-run-name: ${{ inputs.scheduled_slot == 'daytime' && 'RentCars daytime run (OVH)' || inputs.scheduled_slot == 'night' && 'RentCars daily run (OVH)' || inputs.watchdog_recovery == 'true' && 'RentCars watchdog recovery' || 'RentCars daily run' }}
+run-name: ${{ inputs.scheduled_slot == 'daytime' && 'RentCars daytime run (OVH)' || inputs.scheduled_slot == 'night' && 'RentCars daily run (OVH)' || 'RentCars daily run' }}
 
 on:
   # Scheduled collection runs directly on the OVH server (ops/ovh/) with a fixed IP
@@ -31,10 +31,6 @@ on:
         description: "Parallel RentCars.pl pickup locations per scenario"
         required: true
         default: "6"
-      watchdog_recovery:
-        description: "Internal marker used by the scheduled watchdog"
-        required: false
-        default: "false"
       scheduled_slot:
         description: "Planned slot started on time by the OVH timer (night = 19:17, daytime = 10:17); none for manual runs"
         required: false
@@ -53,9 +49,8 @@ permissions:
 
 env:
   # Planned collection slot: "night" (19:17), "daytime" (10:17) or empty for manual runs.
-  # The OVH timer starts slots on time; the GitHub schedule stays as a delayed fallback.
-  RUN_SLOT: ${{ github.event_name == 'schedule' && github.event.schedule == '17 10 * * *' && 'daytime' || github.event_name == 'schedule' && github.event.schedule == '17 19 * * *' && 'night' || github.event_name == 'workflow_dispatch' && (inputs.scheduled_slot == 'night' || inputs.scheduled_slot == 'daytime') && inputs.scheduled_slot || '' }}
-  REPORT_PROFILE: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 10 * * *' || inputs.scheduled_slot == 'daytime') && 'afternoon' || 'morning' }}
+  RUN_SLOT: ${{ (inputs.scheduled_slot == 'night' || inputs.scheduled_slot == 'daytime') && inputs.scheduled_slot || '' }}
+  REPORT_PROFILE: ${{ inputs.scheduled_slot == 'daytime' && 'afternoon' || 'morning' }}
   SCHEDULE_ROLLING_DAYS: "60"
   SCHEDULE_DAYTIME_ROLLING_DAYS: "20"
   SCHEDULE_DURATIONS: "2,3,4,5,6,7,8,9,10,11,12,13,14"
@@ -71,13 +66,11 @@ jobs:
     outputs:
       should_run: ${{ steps.gate.outputs.should_run }}
       locations: ${{ steps.options.outputs.locations }}
-      rolling_days: ${{ steps.options.outputs.rolling_days }}
       start_dates: ${{ steps.options.outputs.start_dates }}
       durations: ${{ steps.options.outputs.durations }}
       speed_mode: ${{ steps.options.outputs.speed_mode }}
       sort_orders: ${{ steps.options.outputs.sort_orders }}
       location_concurrency: ${{ steps.options.outputs.location_concurrency }}
-      chunk_timeout: ${{ steps.options.outputs.chunk_timeout }}
       expected_scenario_count: ${{ steps.options.outputs.expected_scenario_count }}
       expected_check_count: ${{ steps.options.outputs.expected_check_count }}
       run_started_at: ${{ steps.options.outputs.run_started_at }}
@@ -98,16 +91,11 @@ jobs:
           echo "Warsaw time now: $warsaw_now"
 
           if [[ -z "$RUN_SLOT" ]]; then
-            if [[ "${{ github.event_name }}" == "schedule" ]]; then
-              echo "Unconfigured schedule trigger skipped."
-              echo "should_run=false" >> "$GITHUB_OUTPUT"
-            else
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-            fi
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          # The OVH timer and the delayed GitHub schedule both start each slot;
+          # Each slot can be started more than once;
           # only the earliest trusted run collects data, later ones finish empty.
           since="$(date -u -d '36 hours ago' '+%Y-%m-%dT%H:%M:%SZ')"
           if current_run=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}") \
@@ -158,7 +146,6 @@ jobs:
             echo "speed_mode=fast" >> "$GITHUB_OUTPUT"
             echo "sort_orders=price_insurance" >> "$GITHUB_OUTPUT"
             echo "location_concurrency=1" >> "$GITHUB_OUTPUT"
-            echo "chunk_timeout=1m" >> "$GITHUB_OUTPUT"
             echo "expected_scenario_count=0" >> "$GITHUB_OUTPUT"
             echo "expected_check_count=0" >> "$GITHUB_OUTPUT"
             echo "run_started_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
@@ -181,7 +168,6 @@ jobs:
           speed_mode="${INPUT_SPEED_MODE:-$SCHEDULE_SPEED_MODE}"
           sort_orders="${INPUT_SORT_ORDERS:-$SCHEDULE_SORT_ORDERS}"
           location_concurrency="${INPUT_LOCATION_CONCURRENCY:-$SCHEDULE_LOCATION_CONCURRENCY}"
-          chunk_timeout="$SCHEDULE_CHUNK_SCRAPER_TIMEOUT"
 
           if ! [[ "$rolling_days" =~ ^[0-9]+$ ]] || [[ "$rolling_days" -lt 1 ]]; then
             echo "::error::rolling_days must be a positive integer. Received: $rolling_days"
@@ -257,7 +243,6 @@ jobs:
           echo "speed_mode=$speed_mode" >> "$GITHUB_OUTPUT"
           echo "sort_orders=$sort_orders" >> "$GITHUB_OUTPUT"
           echo "location_concurrency=$location_concurrency" >> "$GITHUB_OUTPUT"
-          echo "chunk_timeout=$chunk_timeout" >> "$GITHUB_OUTPUT"
           echo "expected_scenario_count=$expected_scenario_count" >> "$GITHUB_OUTPUT"
           echo "expected_check_count=$expected_check_count" >> "$GITHUB_OUTPUT"
           echo "run_started_at=$run_started_at" >> "$GITHUB_OUTPUT"
@@ -307,13 +292,12 @@ jobs:
           json_path="output/rentcars-results-chunk-${chunk_id}.json"
           log_path="output/rentcars-run-chunk-${chunk_id}-log.txt"
           error_path="output/rentcars-run-chunk-${chunk_id}-error.txt"
-          chunk_timeout="${{ needs.plan.outputs.chunk_timeout }}"
 
           echo "Start dates: ${{ matrix.start_dates }}"
-          echo "Chunk timeout: $chunk_timeout"
+          echo "Chunk timeout: $SCHEDULE_CHUNK_SCRAPER_TIMEOUT"
 
           set +e
-          timeout --kill-after=30s "$chunk_timeout" node src/rentcars/run.js \
+          timeout --kill-after=30s "$SCHEDULE_CHUNK_SCRAPER_TIMEOUT" node src/rentcars/run.js \
             --config rentcars.config.example.json \
             --locations="${{ needs.plan.outputs.locations }}" \
             --start-dates="${{ matrix.start_dates }}" \
@@ -420,11 +404,9 @@ jobs:
           echo "report_exists=true" >> "$GITHUB_OUTPUT"
 
       - name: Generate RentCars.pl Excel summary
-        id: workbook
         shell: bash
         run: |
           node src/rentcars/reportXlsx.js output/rentcars-results-latest.json output/rentcars-summary.xlsx
-          echo "workbook_exists=true" >> "$GITHUB_OUTPUT"
 
       - name: Generate report metadata
         id: metadata
@@ -519,16 +501,12 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.pages-deployment.outputs.page_url }}
-    outputs:
-      published: ${{ steps.pages-deployment.outcome == 'success' && 'true' || 'false' }}
-      page_url: ${{ steps.pages-deployment.outcome == 'success' && steps.pages-deployment.outputs.page_url || '' }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Download merged RentCars.pl results
-        id: download
         uses: actions/download-artifact@v4
         with:
           name: rentcars-results-${{ github.run_number }}-attempt-${{ github.run_attempt }}
