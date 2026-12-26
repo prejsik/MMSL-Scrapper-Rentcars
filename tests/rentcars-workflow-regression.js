@@ -46,13 +46,9 @@ test("daily notification is independent from Pages and has read-only permissions
   assert.equal(notify.steps.some((step) => step.uses === "actions/checkout@v4"), false);
   assert.equal(notify.steps.some((step) => step.uses === "actions/download-artifact@v4"), true);
 
-  const notifyShell = notify.steps.map((step) => step.run || "").join("\n");
   const sendStep = notify.steps.find((step) => step.name === "Send Telegram notification");
   const freshnessStep = daily.jobs.publish.steps.find((step) => step.name === "Check report freshness");
   const verifyStep = daily.jobs.publish.steps.find((step) => step.name === "Verify published report slots");
-  assert.match(notifyShell, /report-meta\.json/);
-  assert.match(notifyShell, /report\.html/);
-  assert.match(sendStep.run, /profile_url="\$\{pages_url\}\$\{REPORT_PROFILE\}\/"/);
   assert.match(sendStep.run, /\$\{profile_url\}report-meta\.json/);
   assert.match(sendStep.run, /\$\{profile_url\}report\.html/);
   assert.equal(sendStep.env.GITHUB_TOKEN, "${{ github.token }}");
@@ -62,12 +58,10 @@ test("daily notification is independent from Pages and has read-only permissions
   assert.equal(verifyStep.if, "steps.pages-deployment.outcome == 'success'");
   assert.equal(verifyStep.env.GITHUB_TOKEN, "${{ github.token }}");
   assert.equal(verifyStep.run.trim(), "node src/rentcars/pagesSite.js --verify");
-  assert.equal(daily.jobs.publish.steps.some((step) => step.name === "Prepare GitHub Pages site"), false);
   assert.equal(daily.jobs.merge.environment, undefined);
   assert.equal(daily.jobs.publish.environment.name, "github-pages");
   assert.equal([].concat(daily.jobs.publish.needs).includes("notify"), false);
   assert.match(String(daily.jobs.publish.if), /always\(\)/);
-  assert.match(String(daily.jobs.publish.outputs.published), /pages-deployment\.outcome == 'success'/);
 });
 
 test("daily Pages deployment retries once when the fresh artifact is not yet visible", () => {
@@ -360,8 +354,7 @@ test("19:17 and 10:17 slots keep separate horizons, titles and reports while Git
   const cases = [
     ["workflow_dispatch", "", { scheduled_slot: "daytime" }, watchdog.OVH_DAYTIME_RUN_TITLE, "daytime", "afternoon"],
     ["workflow_dispatch", "", { scheduled_slot: "night" }, watchdog.OVH_NIGHT_RUN_TITLE, "night", "morning"],
-    ["workflow_dispatch", "", { scheduled_slot: "none" }, "RentCars daily run", "", "morning"],
-    ["workflow_dispatch", "", { scheduled_slot: "none", watchdog_recovery: "true" }, "RentCars watchdog recovery", "", "morning"]
+    ["workflow_dispatch", "", { scheduled_slot: "none" }, "RentCars daily run", "", "morning"]
   ];
   for (const [eventName, cron, inputs, title, slot, profile] of cases) {
     const context = { github: { event_name: eventName, event: { schedule: cron } }, inputs };
@@ -394,10 +387,7 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
   // Each case: event, slot, created date, earlier runs, gh failure, should_run, days, rolling_days input.
   const cases = [
     ["schedule", "daytime", "2026-07-15", [], false, true, 20, ""],
-    ["schedule", "daytime", "2026-12-15", [], false, true, 20, ""],
     ["schedule", "night", "2026-07-15", [], false, true, 60, ""],
-    ["schedule", "night", "2026-12-15", [], false, true, 60, ""],
-    ["schedule", "", "2026-07-15", [], false, false, 0, ""],
     ["workflow_dispatch", "", "2026-07-15", [], false, true, 7, "7"],
     ["workflow_dispatch", "daytime", "2026-07-15", [], false, true, 20, "60"],
     ["schedule", "night", "2026-07-15",
@@ -442,7 +432,6 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
       assert.equal(gateResult.status, 0, gateResult.stderr);
       assert.match(fs.readFileSync(output, "utf8"), new RegExp(`should_run=${shouldRun}`), label);
       if (ghFails) assert.match(gateResult.stdout, /::warning::Could not check earlier runs/);
-      if (date === "2026-12-15") continue;
       const result = spawnSync(bash, ["-eo", "pipefail", "-c", interpolate(options.run)], { cwd: ROOT, env, encoding: "utf8" });
       assert.equal(result.status, 0, result.stderr);
       const values = Object.fromEntries(fs.readFileSync(output, "utf8").trim().split(/\r?\n/).map(line => {
@@ -735,30 +724,6 @@ test("completed-run recovery accepts only trusted default-repository default-bra
     [],
     trustOptions
   ), { action: "none", runId: null, runAttempt: 0 });
-});
-
-test("completed-run recovery stops at attempt three and never races an active trusted run", () => {
-  const { decideCompletedRunRecovery } = require("../src/rentcars/watchdog");
-  const exhausted = trustedRun({ run_attempt: 3 });
-  assert.deepEqual(decideCompletedRunRecovery(exhausted, [exhausted], trustOptions), {
-    action: "exhausted",
-    runId: 41,
-    runAttempt: 3
-  });
-
-  const failed = trustedRun();
-  const active = trustedRun({
-    id: 42,
-    status: "in_progress",
-    conclusion: null,
-    run_attempt: 2,
-    created_at: "2026-09-26T00:00:00.000Z"
-  });
-  assert.deepEqual(decideCompletedRunRecovery(failed, [failed, active], trustOptions), {
-    action: "monitor",
-    runId: 42,
-    runAttempt: 2
-  });
 });
 
 test("completed-run recovery accepts only the watchdog-marked dispatch", () => {

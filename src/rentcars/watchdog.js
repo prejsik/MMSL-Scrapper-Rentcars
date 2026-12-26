@@ -237,7 +237,6 @@ function summarizeJobEvidence(jobs) {
     access_denied: mergeJobs.some((job) => (job.steps || []).some((step) => (
       step?.name === ACCESS_DENIED_STEP_NAME && step.conclusion === "failure"
     ))),
-    core_jobs_succeeded: coreJobsSucceeded,
     reporting_jobs_failed: reportingFailures.length > 0,
     reporting_only_failure: coreJobsSucceeded
       && reportingFailures.length > 0
@@ -373,32 +372,10 @@ async function enrichRunJobEvidence(runs, options = {}) {
     } catch (error) {
       return {
         ...run,
-        has_scrape_jobs: null,
-        core_jobs_succeeded: null,
-        reporting_jobs_failed: null,
-        reporting_only_failure: null,
         job_evidence_error: error instanceof Error ? error.message : String(error)
       };
     }
   }));
-}
-
-function selectNewestPrimaryRun(runs) {
-  const orderedRuns = (Array.isArray(runs) ? [...runs] : [])
-    .filter((run) => isScheduledRun(run) || isWatchdogRecovery(run))
-    .sort((left, right) => (timestamp(right.created_at) || 0) - (timestamp(left.created_at) || 0));
-
-  for (const run of orderedRuns) {
-    if (run?.job_evidence_error) {
-      return null;
-    }
-    if (run?.has_scrape_jobs === true || (
-      ACTIVE_STATUSES.has(run?.status) && isWatchdogRecovery(run)
-    )) {
-      return run;
-    }
-  }
-  return null;
 }
 
 function classifyDailyRuns(runs, options = {}) {
@@ -506,14 +483,6 @@ async function main() {
   for (const run of enrichedRuns.filter((entry) => entry?.job_evidence_error)) {
     console.error(`Watchdog warning for run ${run.id}: ${run.job_evidence_error}`);
   }
-  if (process.env.WATCHDOG_OUTPUT === "latest_primary_run_id") {
-    const latestPrimaryRun = selectNewestPrimaryRun(enrichedRuns);
-    if (!latestPrimaryRun) {
-      throw new Error("No primary RentCars run with scrape job evidence was found.");
-    }
-    process.stdout.write(String(latestPrimaryRun.id));
-    return;
-  }
   const options = {
     now: process.env.WATCHDOG_NOW || undefined,
     repository: process.env.WATCHDOG_REPOSITORY || undefined,
@@ -561,14 +530,11 @@ module.exports = {
   OVH_NIGHT_RUN_TITLE,
   findEarlierSlotClaim,
   isDaytimeRun,
-  isOvhScheduledRun,
-  isScheduledRun,
   scheduledSlotKey,
   primaryRunCycleDate,
   classifyDailyRuns,
   decideCompletedRunRecovery,
   enrichRunJobEvidence,
   includeTriggeredRun,
-  isTrustedDailyRun,
-  selectNewestPrimaryRun
+  isTrustedDailyRun
 };

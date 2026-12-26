@@ -383,7 +383,6 @@ function addDataSheet(workbook, name, title, subtitle, rows, preferredHeaders = 
       : [safeHeaders.map((header, index) => index === 0 ? "No data" : null)]
   });
   styleDataSheet(sheet, safeHeaders, Math.max(1, rows.length));
-  return sheet;
 }
 
 function addOverviewSheet(workbook, payload, rows) {
@@ -406,7 +405,6 @@ function addOverviewSheet(workbook, payload, rows) {
     pattern: "solid",
     fgColor: { argb: status === "complete" ? COLORS.lightGreen : status === "complete_with_errors" ? COLORS.lightYellow : COLORS.lightRed }
   };
-  return sheet;
 }
 
 function applySemanticHighlights(workbook) {
@@ -492,6 +490,5 @@ if (require.main === module) {
 
 module.exports = {
   buildDetailRows,
-  buildWorkbook,
-  generateWorkbookFromFile
+  buildWorkbook
 };

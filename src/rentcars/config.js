@@ -385,7 +385,6 @@ function loadConfig(argv) {
   if (cli.config) {
     const configPath = path.resolve(cli.config);
     fileConfig = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    fileConfig.__configPath = configPath;
   }
 
   const locations = (cli.locations || []).length
@@ -526,8 +525,7 @@ function loadConfig(argv) {
       configValue(cli, fileConfig, ["browserExecutablePath", "browser-executable-path"], "")
     ) || null,
     outputCsv: path.resolve(configValue(cli, fileConfig, ["outputCsv", "output-csv"], path.join("output", defaultCsvName))),
-    artifactsDir: path.resolve(configValue(cli, fileConfig, ["artifactsDir", "artifacts-dir"], path.join("artifacts", "rentcars"))),
-    configPath: fileConfig.__configPath || null
+    artifactsDir: path.resolve(configValue(cli, fileConfig, ["artifactsDir", "artifacts-dir"], path.join("artifacts", "rentcars")))
   };
 }
 

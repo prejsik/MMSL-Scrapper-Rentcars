@@ -479,7 +479,6 @@ function buildHtmlReport(payload) {
   <style>
     :root {
       --bg: #0b0d10;
-      --panel: #11151b;
       --line: #d7d7d7;
       --text: #e9edf2;
       --muted: #9aa4b2;
@@ -527,7 +526,6 @@ function buildHtmlReport(payload) {
       margin: 0 0 34px;
       padding-top: 8px;
       border-top: 2px solid #2d333b;
-      overflow-x: visible;
     }
 
     h2 {
@@ -706,7 +704,6 @@ function buildHtmlReport(payload) {
     body[data-offer-view="automatic"] .offer-view-all { display: none; }
     body[data-offer-view="automatic"] .offer-view-automatic { display: block; }
     .rank-cell, .count-cell { color: var(--text); }
-    .rank-cell { white-space: normal; }
     .scenario[hidden], tbody tr[hidden] { display: none; }
 
     .top1-high {
@@ -891,6 +888,5 @@ if (require.main === module) {
 
 module.exports = {
   buildHtmlReport,
-  generateReportFromFile,
   writeHtmlReport
 };

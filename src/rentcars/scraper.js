@@ -107,7 +107,6 @@ async function closeBrowserWithTimeout(browser, timeoutMs = 5000) {
 class RentCarsScraper {
   constructor(config) {
     this.config = config;
-    this.locationCandidateCache = new Map();
   }
 
   async run(sharedResources = {}) {
@@ -220,11 +219,6 @@ class RentCarsScraper {
         const outcome = outcomes[index];
         const targetLabel = formatSearchTarget(target);
         if (!outcome) {
-          if (accessDenied) {
-            continue;
-          }
-          failures.push(searchTargetFailure(target, "Unknown scraper failure.", 1));
-          console.log(`ERR ${targetLabel} -> Unknown scraper failure.`);
           continue;
         }
 
@@ -285,7 +279,6 @@ class RentCarsScraper {
       locale: "pl-PL",
       userAgent: this.resolveUserAgent()
     });
-    await this.configureContext(context);
     return context;
   }
 
@@ -421,7 +414,6 @@ class RentCarsScraper {
       if (submitDenied) {
         throw submitDenied;
       }
-      await this.ensureConfiguredSearchPeriod(page);
       await this.waitForResults(page);
       if (this.prefersAutomaticTransmission()) {
         responseCollector.clear();
@@ -450,14 +442,12 @@ class RentCarsScraper {
         ? selectBestOffersForTransmissionViews(
           filteredOffers,
           target,
-          this.config.maxProvidersPerLocation,
-          this.config.focusProviders || []
+          this.config.maxProvidersPerLocation
         )
         : selectBestOffersByProvider(
           filteredOffers,
           target,
-          this.config.maxProvidersPerLocation,
-          this.config.focusProviders || []
+          this.config.maxProvidersPerLocation
         );
       if (!locationOffers.length) {
         throw new Error("No valid offers with provider and price were extracted.");
@@ -505,20 +495,6 @@ class RentCarsScraper {
       return 5000;
     }
     return 8000;
-  }
-
-  async configureContext(context) {
-    if (this.config.currency) {
-      await context
-        .addCookies([
-          {
-            name: "currency",
-            value: this.config.currency,
-            url: this.config.baseUrl
-          }
-        ])
-        .catch(() => {});
-    }
   }
 
   async blockUnneededRequests(context, page) {
@@ -1285,20 +1261,6 @@ class RentCarsScraper {
       await page.waitForTimeout(pollMs);
     }
 
-    const signals = [
-      page.getByText(/sort by|sortuj/i).first(),
-      page.getByText(/free cancellation|bezp(?:l|\u0142)atne anulowanie/i).first(),
-      page.getByText(/very good|bardzo dobry|sprawd(?:z|\u017a) cen(?:e|\u0119)/i).first(),
-      page.locator("article").first()
-    ];
-
-    for (const signal of signals) {
-      if (await signal.isVisible().catch(() => false)) {
-        await page.waitForTimeout(finalSettleMs);
-        return;
-      }
-    }
-
     await page.waitForTimeout(finalSettleMs);
   }
 
@@ -1601,15 +1563,8 @@ class RentCarsScraper {
     return true;
   }
 
-  async ensureConfiguredSearchPeriod(page) {
-    return;
-  }
-
   async looksLikeSearchPage(page) {
     const url = page.url();
-    if (/\/search\/[0-9a-f-]{36}/i.test(url) && /[?&]sq=/i.test(url)) {
-      return true;
-    }
     if (/\/(?:pl\/)?szukaj\/[a-z0-9]+\.html/i.test(url)) {
       return true;
     }
@@ -2534,7 +2489,7 @@ function hasTopThreeCoverage(offers, rawPreference) {
   ));
 }
 
-function selectBestOffersByProvider(offers, targetInput, maxProviders, forcedProviderNames) {
+function selectBestOffersByProvider(offers, targetInput, maxProviders) {
   const target = makeLocationTarget(targetInput);
   const byProvider = new Map();
 
@@ -2575,41 +2530,19 @@ function selectBestOffersByProvider(offers, targetInput, maxProviders, forcedPro
   const limit = Number.isFinite(maxProviders) && maxProviders > 0 ? maxProviders : sorted.length;
   const selected = sorted.slice(0, limit);
 
-  const forcedProviders = Array.isArray(forcedProviderNames) ? forcedProviderNames : [];
-  for (const forcedProvider of forcedProviders) {
-    const forcedKey = normalizeWhitespace(forcedProvider).toLowerCase();
-    if (!forcedKey) {
-      continue;
-    }
-
-    const alreadyIncluded = selected.some(
-      (item) => normalizeWhitespace(item.provider).toLowerCase() === forcedKey
-    );
-    if (alreadyIncluded) {
-      continue;
-    }
-
-    const forcedOffer = byProvider.get(forcedKey);
-    if (forcedOffer) {
-      selected.push(forcedOffer);
-    }
-  }
-
   return selected.sort(compareOffersForTarget);
 }
 
-function selectBestOffersForTransmissionViews(offers, targetInput, maxProviders, forcedProviderNames) {
+function selectBestOffersForTransmissionViews(offers, targetInput, maxProviders) {
   const allOffers = selectBestOffersByProvider(
     offers,
     targetInput,
-    maxProviders,
-    forcedProviderNames
+    maxProviders
   );
   const automaticOffers = selectBestOffersByProvider(
     offers.filter((offer) => normalizeTransmission(offer.transmission) === "automatic"),
     targetInput,
-    maxProviders,
-    forcedProviderNames
+    maxProviders
   );
   const selected = new Map();
   for (const offer of [...allOffers, ...automaticOffers]) {

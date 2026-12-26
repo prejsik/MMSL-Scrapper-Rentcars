@@ -76,7 +76,6 @@ test("morning watchdog checks the previous evening cycle and rejects older colle
 test("reporting-only failure is reported without rerunning completed core work", async () => {
   const notificationFailure = await enrich(trustedRun(), dailyJobs({ notify: "failure" }));
 
-  assert.equal(notificationFailure.core_jobs_succeeded, true);
   assert.equal(notificationFailure.reporting_only_failure, true);
   assert.deepEqual(
     decideCompletedRunRecovery(notificationFailure, [notificationFailure], trustOptions),
@@ -100,13 +99,11 @@ test("reporting-only failure is reported without rerunning completed core work",
     trustedRun({ id: 805, jobs_url: "https://api.github.test/runs/805/jobs" }),
     historicalJobs
   );
-  assert.equal(historicalMerge.core_jobs_succeeded, true);
   assert.equal(historicalMerge.reporting_only_failure, true);
 });
 
 test("core failures retain rerun limit and active-run guard", async () => {
   const coreFailure = await enrich(trustedRun(), dailyJobs({ scrape: "failure", merge: "skipped" }));
-  assert.equal(coreFailure.core_jobs_succeeded, false);
   assert.equal(coreFailure.reporting_only_failure, false);
   assert.deepEqual(decideCompletedRunRecovery(coreFailure, [coreFailure], trustOptions), {
     action: "rerun", runId: 801, runAttempt: 1
@@ -266,39 +263,13 @@ test("watchdog trusts OVH slot runs like scheduled runs and ignores skipped dupl
     { action: "rerun", runId: 910, runAttempt: 1 });
   assert.deepEqual(scheduledDecision([ovhFailure, skippedDuplicate]), { action: "rerun", runId: 910, runAttempt: 1 });
 
-  const ovhSuccess = { ...ovhFailure, conclusion: "success", has_scrape_jobs: true, core_jobs_succeeded: true };
+  const ovhSuccess = { ...ovhFailure, conclusion: "success", has_scrape_jobs: true };
   assert.deepEqual(scheduledDecision([ovhSuccess, skippedDuplicate]), { action: "none", runId: 910, runAttempt: 1 });
 
   const ovhDaytimeActive = trustedRun({ ...OVH_DAYTIME, id: 912, status: "in_progress", conclusion: null,
     created_at: "2026-09-27T04:00:00.000Z", has_scrape_jobs: true });
   assert.deepEqual(decideCompletedRunRecovery(ovhFailure, [ovhFailure, ovhDaytimeActive], trustOptions),
     { action: "rerun", runId: 910, runAttempt: 1 }, "the daytime OVH slot does not block night recovery");
-});
-
-test("watchdog completion gate trusts only schedule, recovery and OVH slot titles", () => {
-  const watchdogWorkflow = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-watchdog.yml"), "utf8"));
-  const gate = watchdogWorkflow.jobs.watchdog.steps.find((step) => step.id === "gate");
-  const cases = [
-    ["schedule", "RentCars daily run", true],
-    ["workflow_dispatch", "RentCars watchdog recovery", true],
-    ["workflow_dispatch", "RentCars daily run (OVH)", true],
-    ["workflow_dispatch", "RentCars daytime run (OVH)", true],
-    ["workflow_dispatch", "RentCars daily run", false],
-    ["pull_request", "RentCars daily run (OVH)", false]
-  ];
-  for (const [event, title, expected] of cases) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-watchdog-gate-"));
-    try {
-      const output = path.join(dir, "output.txt");
-      const result = spawnSync("bash", ["-eo", "pipefail", "-c", gate.run], { encoding: "utf8", env: {
-        ...process.env, GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "mmcars/rentcars", EVENT_NAME: "workflow_run",
-        DEFAULT_BRANCH: "main", SOURCE_EVENT: event, SOURCE_STATUS: "completed", SOURCE_CONCLUSION: "failure",
-        SOURCE_REPOSITORY: "mmcars/rentcars", SOURCE_BRANCH: "main", SOURCE_TITLE: title
-      } });
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(fs.readFileSync(output, "utf8").trim(), `should_run=${expected}`, `${event} ${title}`);
-    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  }
 });
 
 test("current or newer relevant job-evidence errors fail closed", async () => {

@@ -54,7 +54,6 @@ jobs:
       OVH_RUN_ID: ${{ inputs.ovh_run_id }}
       GITHUB_TOKEN: ${{ github.token }}
     outputs:
-      published: ${{ steps.pages-deployment.outcome == 'success' && 'true' || 'false' }}
       freshness_publish: ${{ steps.freshness.outputs.publish }}
       access_denied: ${{ steps.extract.outputs.access_denied }}
       successful_checks: ${{ steps.extract.outputs.successful_checks }}
