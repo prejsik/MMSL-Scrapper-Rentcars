@@ -5,7 +5,7 @@ const { ensureDir } = require("./utils");
 // A run only appends immutable scenarios. Keep them first so that all changing
 // fields fit in a replaceable footer, even when the counters change width.
 function updateProgress(file, previous, { scenarios, ...summary }) {
-  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT);
+  const fd = fs.openSync(file, fs.constants.O_RDWR | fs.constants.O_CREAT, 0o600);
   try {
     const stat = fs.fstatSync(fd);
     const reuse = previous && stat.ino === previous.stat.ino && stat.size === previous.stat.size
@@ -44,7 +44,7 @@ function createSnapshotWriter({ savePath, jsonOnly }) {
     }
     const next = path.join(directory, "next");
     if (final) {
-      fs.writeFileSync(next, formatted ?? `${JSON.stringify(payload, null, 2)}\n`);
+      fs.writeFileSync(next, formatted ?? `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
     } else {
       // Alternate two files. Publish a hard link atomically, then only edit
       // the other file. An interrupted write leaves the last snapshot intact.
@@ -53,7 +53,7 @@ function createSnapshotWriter({ savePath, jsonOnly }) {
       try {
         fs.linkSync(file, next);
       } catch (error) {
-        if (!["EPERM", "ENOTSUP", "EXDEV"].includes(error.code)) throw error;
+        if (!["EPERM", "ENOTSUP", "ENOSYS", "EOPNOTSUPP", "EXDEV"].includes(error.code)) throw error;
         // No hard links on this filesystem. Rebuild on the next pass.
         fs.renameSync(file, next);
         states[index] = null;

@@ -100,5 +100,3 @@ test("timeouts everywhere keep the usual two retries", async (t) => {
   const timeouts = await runCounting(t, () => failed("Search submission timed out waiting for RentCars.pl results."));
   assert.equal(timeouts.calls, "ABCDABCDABCD");
 });
-
-require("./rentcars-snapshots-regression");
