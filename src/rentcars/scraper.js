@@ -432,7 +432,7 @@ class RentCarsScraper {
       await this.waitForCollectorOffers(page, responseCollector, this.collectorWaitTimeoutMs());
 
       const pageOffers = await this.collectOffersFromCurrentPage(page, target);
-      const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers);
+      const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers, assertPageAccess);
       assertPageAccess();
       const offers = dedupeOffers([
         ...responseCollector.getOffers(),
@@ -1378,7 +1378,7 @@ class RentCarsScraper {
     ]));
   }
 
-  async loadAdditionalResultPages(page, targetInput, collector, accumulatedOffers) {
+  async loadAdditionalResultPages(page, targetInput, collector, accumulatedOffers, assertPageAccess) {
     const maxAdditionalPages = clampPositiveInteger(this.config.maxAdditionalResultPages, 10, 0, 10);
     const target = makeLocationTarget(targetInput);
     const seenUrls = new Set([page.url()]);
@@ -1397,6 +1397,12 @@ class RentCarsScraper {
         mmCoverageComplete: providers.has("mm cars rental"),
         rankingCoverageComplete: providers.size >= 3
       };
+    };
+
+    const isBrowserErrorPage = async () => {
+      const documentURI = await page.evaluate?.(() => document.documentURI).catch(() => null);
+      assertPageAccess?.();
+      return documentURI === "chrome-error://chromewebdata/";
     };
 
     for (let pageIndex = 0; pageIndex < maxAdditionalPages; pageIndex += 1) {
@@ -1424,7 +1430,9 @@ class RentCarsScraper {
           .click({ timeout: 5000, force: true })
           .then(() => true)
           .catch(() => false);
+        assertPageAccess?.();
         await loadStatePromise;
+        if (await isBrowserErrorPage()) return coverage();
         loaded = clicked || page.url() !== beforeUrl;
       }
 
@@ -1444,6 +1452,7 @@ class RentCarsScraper {
           })
           .catch(() => page.url() !== beforeUrl);
         assertAccessAllowed(nextResponse);
+        if (await isBrowserErrorPage()) return coverage();
       }
 
       if (!loaded) {
