@@ -260,6 +260,47 @@ test("MM plus two other providers completes both all-cars views without another 
   assert.equal(loadMoreChecks, 0);
 });
 
+test("coverage counts only distinct valid providers in the required transmission across sources", async () => {
+  for (const [transmission, required, other] of [
+    ["dowolna", "automatyczna", "manual"],
+    ["automatic", "automat", "manual"],
+    ["manualna", "ręczna", "automatic"]
+  ]) {
+    const scraper = new RentCarsScraper({ transmission, maxAdditionalResultPages: 0 });
+    scraper.findLoadMoreControl = async () => ({});
+    const collected = [
+      offer("Company A", required),
+      offer("MM Cars Rental", other),
+      offer("Unknown", ""),
+      { ...offer("MM Service Lease Polska", required), priceMode: " Insurance ", priceVerified: "true" }
+    ];
+    const rows = [
+      offer(" COMPANY   a ", required),
+      offer("Company B", [required]),
+      offer("od 100 zł za dzień", required),
+      { ...offer("Cheap", required), totalPrice: 39.99 },
+      { ...offer("Missing", required), totalPrice: Infinity }
+    ];
+    const check = () => scraper.loadAdditionalResultPages(resultPage(), target, { getOffers: () => collected }, rows);
+    assert.deepEqual(await check(), { mmCoverageComplete: false, rankingCoverageComplete: false }, transmission);
+    collected.push({ ...offer("MM Service Lease Polska", { type: required }), totalPrice: "40", priceMode: "insurance" });
+    assert.deepEqual(await check(), { mmCoverageComplete: true, rankingCoverageComplete: true }, transmission);
+  }
+});
+
+test("the DOM shortcut counts all eligible providers without requiring MM or automatic cars", async () => {
+  const scraper = new RentCarsScraper({ transmission: "any" });
+  const rows = ["Company A", "Company B", "Company C"].map((name) => offer(name, "manual"));
+  scraper.extractOffersFromDom = async () => rows;
+  let scriptReads = 0;
+  scraper.extractOffersFromPageScripts = async () => { scriptReads++; return []; };
+  await scraper.collectOffersFromCurrentPage(resultPage(), target);
+  assert.equal(scriptReads, 0);
+  rows.splice(1, 2, offer("MM Service Lease Polska", "automatic"), offer("MM Cars Rental", "automatic"));
+  await scraper.collectOffersFromCurrentPage(resultPage(), target);
+  assert.equal(scriptReads, 1);
+});
+
 test("pagination accepts a delayed DOM-only result replacement without collector growth", async () => {
   const scraper = new RentCarsScraper({
     transmission: "automatic",

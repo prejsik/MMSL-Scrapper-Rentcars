@@ -1365,7 +1365,7 @@ class RentCarsScraper {
     const domOffers = this.filterOffersForConfiguredTransmission(
       await this.extractOffersFromDom(page, target).catch(() => [])
     );
-    if (countUniqueOfferProviders(domOffers) >= 3) {
+    if (findProvidersForCoverage(domOffers).size >= 3) {
       return dedupeOffers(domOffers);
     }
 
@@ -1383,13 +1383,19 @@ class RentCarsScraper {
     const target = makeLocationTarget(targetInput);
     const seenUrls = new Set([page.url()]);
     const coverage = (exhausted = false) => {
-      const combinedOffers = dedupeOffers([
-        ...collector.getOffers(),
-        ...accumulatedOffers
-      ]);
+      if (exhausted) {
+        return { mmCoverageComplete: true, rankingCoverageComplete: true };
+      }
+
+      // For "any", the automatic providers also qualify for the all-cars view.
+      const preference = normalizeTransmissionPreference(this.config.transmission);
+      const providers = findProvidersForCoverage(collector.getOffers().concat(accumulatedOffers), {
+        transmission: preference === "any" ? "automatic" : preference,
+        requireMm: true
+      });
       return {
-        mmCoverageComplete: exhausted || hasMmCarsOfferForConfiguredViews(combinedOffers, this.config.transmission),
-        rankingCoverageComplete: exhausted || hasTopThreeCoverage(combinedOffers, this.config.transmission)
+        mmCoverageComplete: providers.has("mm cars rental"),
+        rankingCoverageComplete: providers.size >= 3
       };
     };
 
@@ -2517,50 +2523,22 @@ function isUsableRentCarsOffer(offer) {
   return totalPrice >= 40;
 }
 
-function countUniqueOfferProviders(offers) {
+function findProvidersForCoverage(offers, { transmission, requireMm = false } = {}) {
   const providers = new Set();
   for (const offer of offers) {
+    if (transmission && normalizeTransmission(offer.transmission) !== transmission) {
+      continue;
+    }
     const provider = normalizeRentCarsProviderName(offer.provider).toLowerCase();
-    if (provider && isUsableRentCarsOffer({ ...offer, provider })) {
-      providers.add(provider);
+    if (providers.has(provider) || !isUsableRentCarsOffer(offer)) {
+      continue;
+    }
+    providers.add(provider);
+    if (providers.size >= 3 && (!requireMm || providers.has("mm cars rental"))) {
+      break;
     }
   }
-  return providers.size;
-}
-
-function hasMmCarsOffer(offers) {
-  return offers.some((offer) => (
-    normalizeRentCarsProviderName(offer?.provider).toLowerCase() === "mm cars rental"
-  ));
-}
-
-function hasMmCarsOfferForConfiguredViews(offers, rawPreference) {
-  const preference = normalizeTransmissionPreference(rawPreference);
-  if (preference === "any") {
-    return hasMmCarsOffer(
-      offers.filter((offer) => normalizeTransmission(offer?.transmission) === "automatic")
-    );
-  }
-
-  return hasMmCarsOffer(
-    offers.filter((offer) => normalizeTransmission(offer?.transmission) === preference)
-  );
-}
-
-function hasTopThreeCoverage(offers, rawPreference) {
-  const preference = normalizeTransmissionPreference(rawPreference);
-  const hasTopThree = (viewOffers) => countUniqueOfferProviders(viewOffers) >= 3;
-
-  if (preference === "any") {
-    const automaticOffers = offers.filter(
-      (offer) => normalizeTransmission(offer?.transmission) === "automatic"
-    );
-    return hasTopThree(offers) && hasTopThree(automaticOffers);
-  }
-
-  return hasTopThree(offers.filter(
-    (offer) => normalizeTransmission(offer?.transmission) === preference
-  ));
+  return providers;
 }
 
 function selectBestOffersByProvider(offers, targetInput, maxProviders) {
