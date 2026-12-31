@@ -301,6 +301,7 @@ test("a denied subresource or iframe does not stop a successful form submission"
 });
 
 async function runWithOutcomes(t, outcomeFor) {
+  t.mock.method(global, "setTimeout", (callback) => { setImmediate(callback); return 0; });
   t.mock.method(chromium, "launch", async () => ({ close: async () => {} }));
   t.mock.method(console, "log", () => {});
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-denied-"));

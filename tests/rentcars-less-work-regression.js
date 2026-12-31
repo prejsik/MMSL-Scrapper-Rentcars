@@ -142,15 +142,25 @@ test("only JavaScript files loaded as scripts skip the JSON read", async () => {
   }
 });
 
-test("offers already on the page end the wait for network offers", async () => {
+test("offers already on the page end the wait for network offers", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  let sleeps = 0;
+  t.mock.method(global, "setTimeout", (callback, ms) => {
+    sleeps += 1;
+    t.mock.timers.tick(ms);
+    setImmediate(callback);
+    return 0;
+  });
   const page = (visible) => ({ locator: () => ({ first: () => ({ isVisible: async () => visible }) }) });
   const empty = { getOffers: () => [] };
   let startedAt = Date.now();
   await scraper().waitForCollectorOffers(page(true), empty, 5000);
-  assert.ok(Date.now() - startedAt < 1000);
+  assert.equal(Date.now() - startedAt, 0);
+  assert.equal(sleeps, 0);
   startedAt = Date.now();
   await scraper().waitForCollectorOffers(page(false), empty, 600);
   assert.ok(Date.now() - startedAt >= 600, "without results on the page the wait stays");
+  assert.equal(sleeps, 2);
 });
 
 async function runCounting(t, outcomeFor) {

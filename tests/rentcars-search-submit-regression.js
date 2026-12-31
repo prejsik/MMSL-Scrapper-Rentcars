@@ -104,6 +104,8 @@ test("fast search keeps both initialization waits and skips only an uneventful f
   assert.equal(await page.evaluate(() => window.submitted), scraper.config.pickupDate);
   assert.deepEqual(waits, [200, 200, 300]);
 
+  page.waitForTimeout = ms => { waits.push(ms); return Promise.resolve(); };
+
   async function expectFinalWait(setup) {
     await page.evaluate(setup);
     waits.length = 0;
@@ -182,6 +184,7 @@ test("Playwright navigation Timeout from failed daily runs is eligible for a loc
 test("a navigation timeout retries only the failed airport within the same scenario", async (t) => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-timeout-retry-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  t.mock.method(global, "setTimeout", (callback) => { setImmediate(callback); return 0; });
   t.mock.method(chromium, "launch", async () => ({ close: async () => {} }));
   t.mock.method(console, "log", () => {});
   const scraper = new RentCarsScraper({ artifactsDir: directory, locationConcurrency: 2,
