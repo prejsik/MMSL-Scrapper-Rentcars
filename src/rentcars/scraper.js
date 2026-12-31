@@ -546,6 +546,15 @@ class RentCarsScraper {
     }
 
     try {
+      // Offer endpoints can also use a JavaScript MIME type.
+      const mime = contentType.split(";", 1)[0].trim();
+      if (/^(?:text|application)\/javascript$/i.test(mime) && response.request?.()?.resourceType?.() === "script") {
+        const scriptUrl = new URL(url);
+        if (/^https?:$/.test(scriptUrl.protocol) && /\.m?js$/i.test(scriptUrl.pathname)) {
+          return;
+        }
+      }
+
       const payload = await response.json();
       const offers = this.extractOffersFromUnknownPayload(payload, fallbackLocation, "network");
       if (offers.length) {

@@ -43,6 +43,37 @@ test("fast mode reuses cached scripts between checks and never requests images o
   assert.deepEqual([hits["/car.png"], hits["/obrazek"], hits["/f.woff2"]], [undefined, undefined, undefined]);
 });
 
+test("only JavaScript files loaded as scripts skip the JSON read", async () => {
+  const subject = scraper();
+  for (const [path, contentType, resourceType, expectedReads] of [
+    ["/app.js", "text/javascript", "script", 0],
+    ["/app.mjs?v=1", "application/javascript; charset=utf-8", "script", 0],
+    ["/app.js?v=1", "text/javascript", "fetch", 1],
+    ["/app.mjs", "application/javascript", "xhr", 1],
+    ["/app.js", "application/json", "script", 1],
+    ["/app.js", "application/javascript+json", "script", 1],
+    ["/app.js", "text/javascript", undefined, 1],
+    ["/offers", "application/javascript", "script", 1],
+    ["/offers?file=app.js", "text/javascript", "script", 1],
+    ["/app.js/offers", "text/javascript", "script", 1]
+  ]) {
+    const collector = subject.createResponseCollector();
+    let reads = 0;
+    await subject.captureResponseOffers(collector, {
+      url: () => `https://rentcars.test${path}`,
+      headers: () => ({ "content-type": contentType }),
+      request: () => ({ resourceType: () => resourceType }),
+      json: async () => {
+        reads += 1;
+        return [{ providerName: "Test", priceWithInsurance: "129 PLN" }];
+      }
+    }, "A");
+    const label = `${path} ${contentType} ${resourceType}`;
+    assert.equal(reads, expectedReads, label);
+    assert.deepEqual(collector.getOffers().map((offer) => offer.totalPrice), expectedReads ? [129] : [], label);
+  }
+});
+
 test("offers already on the page end the wait for network offers", async () => {
   const page = (visible) => ({ locator: () => ({ first: () => ({ isVisible: async () => visible }) }) });
   const empty = { getOffers: () => [] };
