@@ -7,7 +7,7 @@ const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 const { chromium } = require("playwright");
 const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
-const { RentCarsScraper } = require("../src/rentcars/scraper");
+const { RentCarsScraper, shouldRetryLocationOutcome } = require("../src/rentcars/scraper");
 const { mergePayloads } = require("../src/rentcars/mergeResults");
 const { buildDailyNotification } = require("../src/rentcars/dailyNotification");
 const { classifyDailyRuns, decideCompletedRunRecovery, enrichRunJobEvidence } = require("../src/rentcars/watchdog");
@@ -22,7 +22,16 @@ function scraperWithStatuses(statuses) {
   const visited = [];
   let onResponse = () => {};
   const mainFrame = {};
+  const emitResponse = (status, { navigation = true, frame = mainFrame } = {}) => onResponse({
+    status: () => status, frame: () => frame, request: () => ({ isNavigationRequest: () => navigation }),
+    url: () => "", headers: () => ({})
+  });
+  const button = {
+    first() { return this; }, filter() { return this; }, isVisible: async () => true,
+    click: async () => emitResponse(200)
+  };
   const page = {
+    locator: () => button, getByRole: () => button,
     mainFrame: () => mainFrame,
     goto: async (url) => { visited.push(url); return response(statuses[visited.length - 1] ?? 200); },
     setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on(_event, handler) { onResponse = handler; }, url: () => visited.at(-1)
@@ -34,16 +43,15 @@ function scraperWithStatuses(statuses) {
   scraper.dismissObstructiveOverlays = async () => {};
   scraper.captureFailureArtifacts = async () => {};
   scraper.fillSearchForm = async () => { calls.form++; };
-  scraper.submitSearch = async () => {};
+  scraper.hasPickupLocationValidationError = async () => false;
+  scraper.looksLikeSearchPage = async () => true;
   scraper.waitForResults = async () => { calls.waits++; };
   scraper.waitForCollectorOffers = async () => {};
   scraper.collectOffersFromCurrentPage = async () => [{ provider: "A", totalPrice: 200, currency: "PLN",
     priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
   scraper.loadAdditionalResultPages = async () => ({ mmCoverageComplete: true, rankingCoverageComplete: true });
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
-  const emitNavigation = (status) => onResponse({ status: () => status, frame: () => mainFrame,
-    request: () => ({ isNavigationRequest: () => true }), url: () => "", headers: () => ({}) });
-  return { scraper, browser, visited, calls, emitNavigation };
+  return { scraper, browser, visited, calls, emitResponse, button, page };
 }
 
 const target = { requestedLocation: "Krakow", location: "Kraków, Lotnisko-Balice", value: "2",
@@ -68,7 +76,43 @@ for (const status of [403, 429]) {
     assert.equal(fixture.visited.length, 1);
     assert.equal(fixture.calls.form, 0);
   });
+
+  for (const delay of [0, 250]) {
+    test(`HTTP ${status} received ${delay} ms after submit stops polling immediately`, async (t) => {
+      t.mock.timers.enable({ apis: ["Date"] });
+      const { scraper, browser, page, button, emitResponse, calls } = scraperWithStatuses([200]);
+      scraper.looksLikeSearchPage = async () => false;
+      let elapsed = 0;
+      button.click = t.mock.fn(async () => {
+        if (!delay) await emitResponse(status);
+      });
+      page.waitForTimeout = async (ms) => {
+        elapsed += ms;
+        t.mock.timers.tick(ms);
+        if (elapsed === delay) await emitResponse(status);
+      };
+      const outcome = await scraper.runSingleLocation(browser, target);
+      assert.equal(outcome.error.accessDenied, true);
+      assert.match(outcome.error.message, new RegExp(`HTTP ${status}`));
+      assert.equal(shouldRetryLocationOutcome(outcome), false);
+      assert.equal(button.click.mock.callCount(), 1);
+      assert.equal(elapsed, delay);
+      assert.equal(calls.waits, 0);
+    });
+  }
 }
+
+test("a denied subresource or iframe does not stop a successful form submission", async () => {
+  const { scraper, browser, button, emitResponse, calls } = scraperWithStatuses([200]);
+  button.click = async () => {
+    await emitResponse(200);
+    await emitResponse(403, { navigation: false });
+    await emitResponse(429, { frame: {} });
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, true);
+  assert.equal(calls.waits, 1);
+});
 
 async function runWithOutcomes(t, outcomeFor) {
   t.mock.method(chromium, "launch", async () => ({ close: async () => {} }));
@@ -179,7 +223,7 @@ test("a refusal during retry immediately stops without further retries, and sequ
 test("a refused form submission is reported as a refusal, not a timeout", async () => {
   const fixture = scraperWithStatuses([200]);
   fixture.scraper.submitSearch = async () => {
-    fixture.emitNavigation(403);
+    fixture.emitResponse(403);
     throw new Error("Search submission timed out waiting for RentCars.pl results.");
   };
   const outcome = await fixture.scraper.runSingleLocation(fixture.browser, target);
