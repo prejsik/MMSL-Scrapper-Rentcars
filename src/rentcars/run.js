@@ -2,7 +2,6 @@
 
 const path = require("path");
 const { loadConfig, printHelp: printConfigHelp } = require("./config");
-const { RentCarsScraper } = require("./scraper");
 const { dailyPrice, normalizeWhitespace } = require("./utils");
 const { createSnapshotWriter } = require("./snapshots");
 const { expectedAirportCount } = require("./locations");
@@ -452,6 +451,7 @@ async function main() {
 }
 
 async function runScenarios({ config, runner, snapshots, startedAt, startedAtMs }) {
+  const { RentCarsScraper } = require("./scraper");
   const scenarios = [];
   const expectedScenarioCount = config.pickupDateOptions.length * config.durationDays.length;
   const expectedCheckCount = expectedScenarioCount
