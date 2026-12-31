@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { dailyPrice, isTargetIncomplete } = require("./utils");
+const { dailyPrice, indexReportScenario } = require("./utils");
 
 const MM_CLOSE_PRICE_PER_DAY_THRESHOLD_PLN = 10;
 const MM_TOP1_RUNNER_UP_PRICE_PER_DAY_THRESHOLD_PLN = 10;
@@ -179,21 +179,21 @@ function rankOffersByProvider(offers) {
   );
 }
 
-function rankedOffersForView(scenarioPayload, location, sortOrder, legacyTop3, mode) {
-  const matchingResults = (Array.isArray(scenarioPayload.results) ? scenarioPayload.results : [])
-    .filter((offer) => {
-      const offerLocation = String(offer.pickup_location || offer.location || "").toLowerCase();
-      const offerSortOrder = offer.sort_order || "suggested";
-      return offerLocation === String(location).toLowerCase() && offerSortOrder === sortOrder;
-    });
-  const sourceOffers = matchingResults.length ? matchingResults : legacyTop3;
-  const hasTransmissionMetadata = sourceOffers.some((offer) =>
+function offersForView(report, location, sortOrder) {
+  const matches = report.offersFor(String(location).toLowerCase(), sortOrder);
+  if (matches.length) return matches;
+
+  const legacy = report.scenario.top_3_by_location?.[location] || {};
+  if (Array.isArray(legacy)) return legacy;
+  return Array.isArray(legacy[sortOrder]) ? legacy[sortOrder] : [];
+}
+
+function rankedAutomaticOffers(offers, allRanked) {
+  const hasTransmissionMetadata = offers.some((offer) =>
     ["automatic", "manual"].includes(String(offer?.transmission || "").toLowerCase())
   );
-  const viewOffers = mode === "automatic" && hasTransmissionMetadata
-    ? sourceOffers.filter((offer) => String(offer?.transmission || "").toLowerCase() === "automatic")
-    : sourceOffers;
-  return rankOffersByProvider(viewOffers);
+  if (!hasTransmissionMetadata) return allRanked;
+  return rankOffersByProvider(offers.filter((offer) => String(offer?.transmission || "").toLowerCase() === "automatic"));
 }
 
 function getMmState(rankedOffers, incomplete = false) {
@@ -298,8 +298,8 @@ function buildErrorsHtml(errors) {
   return `<details class="errors"><summary>Errors (${errors.length})</summary><ul>${items}</ul></details>`;
 }
 
-function buildScenarioRows(rootPayload, scenarioPayload) {
-  const locations = scenarioLocations(rootPayload, scenarioPayload);
+function buildScenarioRows(report) {
+  const { scenario: scenarioPayload, locations, isTargetIncomplete } = report;
   const tableData = scenarioPayload.top_3_by_location || {};
   const rows = [];
   for (const location of locations) {
@@ -311,11 +311,9 @@ function buildScenarioRows(rootPayload, scenarioPayload) {
         : Object.keys(locationData);
 
     for (const sortOrder of sortOrders) {
-      const legacyTop3 = Array.isArray(locationData)
-        ? locationData
-        : Array.isArray(locationData[sortOrder]) ? locationData[sortOrder] : [];
-      const allRanked = rankedOffersForView(scenarioPayload, location, sortOrder, legacyTop3, "all");
-      const automaticRanked = rankedOffersForView(scenarioPayload, location, sortOrder, legacyTop3, "automatic");
+      const offers = offersForView(report, location, sortOrder);
+      const allRanked = rankOffersByProvider(offers);
+      const automaticRanked = rankedAutomaticOffers(offers, allRanked);
       rows.push({ location, sortOrder, allRanked, automaticRanked });
     }
   }
@@ -331,8 +329,8 @@ function buildScenarioRows(rootPayload, scenarioPayload) {
       const rowClass = index % 2 === 0 ? "even" : "odd";
       const allHigh = isTop1High(allRanked);
       const automaticHigh = isTop1High(automaticRanked);
-      const incomplete = isTargetIncomplete(scenarioPayload, row.location, row.sortOrder);
-      const rankingIncomplete = isTargetIncomplete(scenarioPayload, row.location, row.sortOrder, "ranking_coverage_complete");
+      const incomplete = isTargetIncomplete(row.location, row.sortOrder);
+      const rankingIncomplete = isTargetIncomplete(row.location, row.sortOrder, "ranking_coverage_complete");
       return `<tr class="${rowClass}" data-location="${escapeHtml(row.location)}" data-location-type="${isAirportLocation(row.location) ? "airport" : "branch"}" data-mm-state-automatic="${getMmState(automaticRanked, incomplete)}" data-mm-state-all="${getMmState(allRanked, incomplete)}" data-top1-high-automatic="${automaticHigh}" data-top1-high-all="${allHigh}">
         <td class="index">${index}</td>
         <td class="location">${escapeHtml(row.location)}</td>
@@ -350,7 +348,8 @@ function buildScenarioRows(rootPayload, scenarioPayload) {
     .join("\n");
 }
 
-function buildScenarioTable(rootPayload, scenarioPayload, index, total) {
+function buildScenarioTable(report, index, total) {
+  const scenarioPayload = report.scenario;
   const pickup = scenarioPayload.pickup_date || "";
   const dropoff = scenarioPayload.dropoff_date || "";
   const rentalDays = scenarioPayload.rental_days || "";
@@ -388,7 +387,7 @@ function buildScenarioTable(rootPayload, scenarioPayload, index, total) {
         </tr>
       </thead>
       <tbody>
-        ${buildScenarioRows(rootPayload, scenarioPayload)}
+        ${buildScenarioRows(report)}
       </tbody>
     </table>
     ${buildErrorsHtml(scenarioPayload.errors)}
@@ -404,15 +403,6 @@ function primarySortOrderForLocation(scenarioPayload, location) {
     || "price_insurance";
 }
 
-function primaryRankingForLocation(scenarioPayload, location, mode) {
-  const locationData = scenarioPayload?.top_3_by_location?.[location] || {};
-  const sortOrder = primarySortOrderForLocation(scenarioPayload, location);
-  const legacyTop3 = Array.isArray(locationData)
-    ? locationData
-    : Array.isArray(locationData[sortOrder]) ? locationData[sortOrder] : [];
-  return rankedOffersForView(scenarioPayload, location, sortOrder, legacyTop3, mode);
-}
-
 function buildMultiFilter(id, label, options, allLabel = "Wszystkie") {
   const optionHtml = options
     .map((option) => `<label class="multi-option"><input type="checkbox" value="${escapeHtml(option.value)}"><span>${escapeHtml(option.label)}</span></label>`)
@@ -425,25 +415,37 @@ function buildHtmlReport(payload) {
   const generatedAt = payload.generated_at || new Date().toISOString();
   const executionStartedAt = payload.execution_started_at || "";
   const executionDuration = formatDurationMs(payload.execution_duration_ms);
-  const locations = [...new Set(scenarios.flatMap((scenario) => scenarioLocations(payload, scenario)))].sort();
+  const locationSet = new Set();
+  let locationChecks = 0;
+  let missingMm = 0;
+  let unknownMm = 0;
+  let highTop1Count = 0;
+  const tables = scenarios.map((scenario, index) => {
+    const report = {
+      scenario,
+      locations: scenarioLocations(payload, scenario),
+      ...indexReportScenario(scenario, (name) => name.toLowerCase())
+    };
+    locationChecks += report.locations.length;
+    for (const location of report.locations) {
+      locationSet.add(location);
+      const order = primarySortOrderForLocation(scenario, location);
+      const ranked = rankOffersByProvider(offersForView(report, location, order));
+      const state = getMmState(ranked, report.isTargetIncomplete(location, order));
+      if (state === "missing") missingMm++;
+      if (state === "unknown") unknownMm++;
+      if (isTop1High(ranked)) highTop1Count++;
+    }
+    return buildScenarioTable(report, index, scenarios.length);
+  });
+  const locations = [...locationSet].sort();
   const durations = [...new Set(scenarios
     .map((scenario) => Number(scenario.rental_days))
     .filter(Number.isFinite))].sort((left, right) => left - right);
-  const locationChecks = scenarios.reduce(
-    (sum, scenario) => sum + scenarioLocations(payload, scenario).length,
-    0
-  );
-  const mmStates = scenarios.flatMap((scenario) => scenarioLocations(payload, scenario)
-    .map((location) => getMmState(primaryRankingForLocation(scenario, location, "all"),
-      isTargetIncomplete(scenario, location, primarySortOrderForLocation(scenario, location)))));
-  const missingMm = mmStates.filter((state) => state === "missing").length;
-  const unknownMm = mmStates.filter((state) => state === "unknown").length;
   const errorCount = scenarios.reduce(
     (sum, scenario) => sum + (Array.isArray(scenario.errors) ? scenario.errors.length : 0),
     0
   );
-  const highTop1Count = scenarios.reduce((sum, scenario) => sum + scenarioLocations(payload, scenario)
-    .filter((location) => isTop1High(primaryRankingForLocation(scenario, location, "all"))).length, 0);
   const locationOptions = locations.map((location) => ({ value: location, label: location }));
   const durationOptions = durations.map((duration) => ({ value: String(duration), label: `${duration} dni` }));
   const mmStateOptions = [
@@ -820,7 +822,7 @@ function buildHtmlReport(payload) {
     ${buildMultiFilter("filter-state", "Stan MM", mmStateOptions)}
     ${buildMultiFilter("filter-top1", "Kontrola Top1", top1Options)}
   </div>
-  ${scenarios.map((scenario, index) => buildScenarioTable(payload, scenario, index, scenarios.length)).join("\n")}
+  ${tables.join("\n")}
   <div class="footer">Execution started at: ${escapeHtml(executionStartedAt || "Not available")} | Execution duration: ${escapeHtml(executionDuration)}</div>
   <script>
     const transmissionControl = document.getElementById("filter-transmission");

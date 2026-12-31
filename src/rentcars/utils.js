@@ -207,12 +207,33 @@ function compareByPriceAscending(left, right) {
   return left.totalPrice - right.totalPrice;
 }
 
-function isTargetIncomplete(scenario, location, sortOrder, coverageField = "mm_coverage_complete") {
-  const matches = (target) => normalizeWhitespace(target?.location).toLowerCase()
-    === normalizeWhitespace(location).toLowerCase()
-    && (!target.sort_order || target.sort_order === sortOrder);
-  return (scenario?.errors || []).some(matches)
-    || (scenario?.expected_targets || []).some((target) => matches(target) && target[coverageField] === false);
+function indexReportScenario(scenario, offerLocationKey) {
+  // HTML and Excel match offers differently. Coverage always ignores case and extra spaces.
+  const offers = new Map();
+  for (const offer of Array.isArray(scenario.results) ? scenario.results : []) {
+    const key = offerLocationKey(String(offer.pickup_location || offer.location || ""));
+    const order = offer.sort_order || "suggested";
+    if (!offers.has(key)) offers.set(key, new Map());
+    const byOrder = offers.get(key);
+    if (!byOrder.has(order)) byOrder.set(order, []);
+    byOrder.get(order).push(offer);
+  }
+
+  const coverageKey = (location) => normalizeWhitespace(location).toLowerCase();
+  const targetKey = (target) => coverageKey(target?.location);
+  const errors = Map.groupBy(scenario.errors || [], targetKey);
+  const targets = Map.groupBy(scenario.expected_targets || [], targetKey);
+  function isTargetIncomplete(location, sortOrder, coverageField = "mm_coverage_complete") {
+    const key = coverageKey(location);
+    const matches = (target) => !target.sort_order || target.sort_order === sortOrder;
+    return (errors.get(key) || []).some(matches)
+      || (targets.get(key) || []).some((target) => matches(target) && target[coverageField] === false);
+  }
+
+  return {
+    offersFor: (key, order) => offers.get(key)?.get(order) || [],
+    isTargetIncomplete
+  };
 }
 
 function toCsv(rows) {
@@ -289,7 +310,7 @@ module.exports = {
   dailyPrice,
   ensureDir,
   formatMoney,
-  isTargetIncomplete,
+  indexReportScenario,
   makeTimestampForFile,
   normalizeWhitespace,
   parseDate,

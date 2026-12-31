@@ -248,6 +248,82 @@ test("legacy reports without coverage flags retain their absence interpretation"
   }
 });
 
+test("each report reads the source arrays once across locations and sort orders", () => {
+  for (const build of [buildHtmlReport, buildDetailRows]) {
+    const input = scenario([["Other", 100]], true, {
+      expected_locations: [location, "A", "B"],
+      sort_orders: [sortOrder, "price"]
+    });
+    let offerReads = 0;
+    let targetReads = 0;
+    const offer = input.results[0];
+    const target = input.expected_targets[0];
+    Object.defineProperty(input.results, 0, { get() { offerReads++; return offer; } });
+    Object.defineProperty(input.expected_targets, 0, { get() { targetReads++; return target; } });
+    build(payload([input]));
+    assert.equal(offerReads, 1);
+    assert.equal(targetReads, 1);
+  }
+});
+
+test("offer locations and sort orders keep their distinct HTML and Excel matching rules", () => {
+  const input = scenario([], true, {
+    sort_orders: [{ order: sortOrder }, "suggested", "price"],
+    results: [
+      { pickup_location: location.toUpperCase(), location, sort_order: sortOrder, provider_name: "HTML only", total_price: 50 },
+      { pickup_location: ` ${location} `, sort_order: sortOrder, provider_name: "Excel only", total_price: 60 },
+      { location, provider_name: "Default order", total_price: 70 },
+      { location, sort_order: "PRICE", provider_name: "Wrong order", total_price: 10 }
+    ],
+    top_3_by_location: { [location]: {
+      [sortOrder]: [{ provider_name: "Ignored legacy", total_price: 1 }],
+      price: [{ provider_name: "Legacy price", total_price: 30 }]
+    } }
+  });
+  const data = payload([input]);
+  const rows = buildHtmlReport(data).match(/<tr class="(?:even|odd)"[^>]*>[\s\S]*?<\/tr>/g);
+  assert.equal(rows.length, 3);
+  assert.match(rows[0], /HTML only/);
+  assert.match(rows[1], /Default order/);
+  assert.match(rows[2], /Legacy price/);
+  assert.doesNotMatch(rows.join(""), /Excel only|Wrong order|Ignored legacy/);
+  assert.deepEqual(buildDetailRows(data).map((row) => row.top1_provider), ["Excel only", "Default order", ""]);
+});
+
+test("coverage normalizes spaces and case, respects sort scope and counts any explicit false", () => {
+  const input = scenario([["Other", 100]], true, { sort_orders: [sortOrder, "price"] });
+  input.results.push({ ...input.results[0], sort_order: "price" });
+  input.expected_targets.push(
+    { location: " GDANSK   lotnisko ", sort_order: "price", mm_coverage_complete: false },
+    { location, sort_order: "price", mm_coverage_complete: true },
+    { location: " gdansk  LOTNISKO ", ranking_coverage_complete: false }
+  );
+  const data = payload([input]);
+  const html = buildHtmlReport(data);
+  const rows = html.match(/<tr class="(?:even|odd)"[^>]*>[\s\S]*?<\/tr>/g);
+  assert.match(rows[0], /data-mm-state-all="missing"/);
+  assert.match(rows[0], /Niepełne dane/);
+  assert.match(rows[1], /data-mm-state-all="unknown"/);
+  assert.match(html, /brak MM Cars Rental: 1/);
+  assert.deepEqual(buildDetailRows(data).map((row) => row.mm_status), ["missing", "unknown"]);
+});
+
+test("Excel reports the first exact error but normalized errors also affect coverage", () => {
+  const input = scenario([["Other", 100]], true, { sort_orders: [sortOrder, "price"], errors: [
+    { location: " GDANSK  Lotnisko ", error: "Different spelling" },
+    { location, sort_order: "price", error: "First" },
+    { location, error: "Any order" },
+    { location, sort_order: sortOrder, error: "Last" }
+  ] });
+  input.results.push({ ...input.results[0], sort_order: "price" });
+  const data = payload([input]);
+  const details = () => buildDetailRows(data).filter((row) => row.location === location);
+  assert.deepEqual(details().map((row) => row.error), ["Any order", "First"]);
+  input.errors = input.errors.slice(0, 1);
+  assert.deepEqual(details().map((row) => row.check_status), ["incomplete", "incomplete"]);
+  assert.doesNotMatch(buildHtmlReport(data), /data-mm-state-all="missing"/);
+});
+
 test("Excel and HTML preserve the same source order for equal-price providers", () => {
   for (const prices of [
     [["Z Rental", 100], ["MM Cars Rental", 100]],
