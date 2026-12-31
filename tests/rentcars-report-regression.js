@@ -127,11 +127,33 @@ test("HTML shares a transmission cell only when both text and highlighting match
   assert.match(html, /<td class="view-cell"><span class="offer-view offer-view-both rank-cell">Top 1<\/span><\/td>/);
 });
 
+let sharedBrowserPromise = null;
+
+async function getBrowser(t) {
+  if (!existsSync(chromium.executablePath())) {
+    t.skip("Chromium is not installed");
+    return null;
+  }
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = chromium.launch();
+  }
+  return sharedBrowserPromise;
+}
+
+test.after(async () => {
+  if (sharedBrowserPromise) {
+    const browser = await sharedBrowserPromise;
+    sharedBrowserPromise = null;
+    await browser.close();
+  }
+});
+
 test("HTML reserves space only for visible rows on small screens and renders print normally", async (t) => {
-  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const browser = await getBrowser(t);
+  if (!browser) return;
+  const context = await browser.newContext({ offline: true, viewport: { width: 390, height: 844 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   await page.setContent(buildHtmlReport(payload(Array(20).fill(input))));
   const rows = page.locator("tbody tr:not([hidden])");
@@ -165,10 +187,11 @@ test("HTML reserves space only for visible rows on small screens and renders pri
 });
 
 test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
-  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const browser = await getBrowser(t);
+  if (!browser) return;
+  const context = await browser.newContext({ offline: true, viewport: { width: 390, height: 844 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   const later = { ...input, start_date: "2026-09-28" };
   await page.setContent(buildHtmlReport(payload([...Array(30).fill(input), later])));
