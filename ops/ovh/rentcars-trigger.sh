@@ -80,10 +80,12 @@ if [[ ! -s "$json_path" ]]; then
   exit 1
 fi
 
-node src/rentcars/reportHtml.js "$json_path" "$html_path"
-node src/rentcars/reportXlsx.js "$json_path" "$xlsx_path"
-node src/rentcars/ovhPlan.js --write-meta "$json_path" "$meta_path" "$REPORT_PROFILE" "$ovh_run_id"
-node src/rentcars/dailyNotification.js "$json_path" "$start_dates" "$durations" > "$notify_path"
+node src/rentcars/prepareOvhReports.js \
+  --input "$json_path" \
+  --html "$html_path" --xlsx "$xlsx_path" \
+  --meta "$meta_path" --notification "$notify_path" \
+  --profile "$REPORT_PROFILE" --run-id "$ovh_run_id" \
+  --start-dates "$start_dates" --durations "$durations"
 
 cp "$json_path" "$html_path" "$xlsx_path" "$meta_path" "$notify_path" "$repo_dir/output/"
 

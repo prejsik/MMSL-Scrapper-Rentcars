@@ -500,8 +500,55 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   assert.ok(publish.jobs.notify.steps.some((step) => step.name === "Send Telegram notification"));
 
   const script = path.join(ops, "rentcars-trigger.sh");
+  const trigger = fs.readFileSync(script, "utf8");
+  assert.match(trigger, /^node src\/rentcars\/prepareOvhReports\.js /m);
+  assert.doesNotMatch(trigger, /node src\/rentcars\/(?:reportHtml|reportXlsx|dailyNotification|ovhPlan\.js --write-meta)/);
   const bad = spawnSync("bash", [script, "manual"], { encoding: "utf8" });
   assert.equal(bad.status, 2);
+});
+
+test("OVH reads the input once and preserves the planned scope for a partial report", async (t) => {
+  const { prepareOvhReports } = require("../src/rentcars/prepareOvhReports");
+  const { buildHtmlReport } = require("../src/rentcars/reportHtml");
+  const { buildOvhReportMetadata } = require("../src/rentcars/ovhPlan");
+  const { buildDailyNotification } = require("../src/rentcars/dailyNotification");
+  const ExcelJS = require("exceljs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-ovh-report-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const input = path.join(dir, "results.json");
+  const html = path.join(dir, "report.html");
+  const xlsx = path.join(dir, "summary.xlsx");
+  const meta = path.join(dir, "meta.json");
+  const notification = path.join(dir, "body.txt");
+  const payload = {
+    generated_at: "2026-09-26T05:00:00Z",
+    run_status: "partial",
+    completed_scenario_count: 1,
+    expected_scenario_count: 4,
+    scenarios: [{
+      start_date: "2026-10-01", rental_days: 2, expected_locations: ["Airport"],
+      expected_check_count: 1, successful_check_count: 1, sort_orders: ["price"],
+      results: [{ location: "Airport", sort_order: "price", provider_name: "Another provider", daily_price: 123 }]
+    }]
+  };
+  fs.writeFileSync(input, JSON.stringify(payload));
+  const read = t.mock.method(fs, "readFileSync");
+  await prepareOvhReports([
+    "--input", input, "--html", html, "--xlsx", xlsx, "--meta", meta, "--notification", notification,
+    "--profile", "afternoon", "--run-id", "ovh-test", "--start-dates", "2026-10-01,2026-10-02", "--durations", "2,3"
+  ]);
+  assert.equal(read.mock.calls.filter((call) => call.arguments[0] === input).length, 1);
+  read.mock.restore();
+  assert.equal(fs.readFileSync(html, "utf8"), buildHtmlReport(payload));
+  const expectedMeta = buildOvhReportMetadata(payload, { reportProfile: "afternoon", runId: "ovh-test" });
+  assert.equal(fs.readFileSync(meta, "utf8"), `${JSON.stringify(expectedMeta, null, 2)}\n`);
+  assert.equal(fs.readFileSync(notification, "utf8"), buildDailyNotification(payload, {
+    expectedStartDates: "2026-10-01,2026-10-02", expectedDurations: "2,3"
+  }));
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.readFile(xlsx);
+  assert.equal(workbook.getWorksheet("Overview").getCell("B5").value, "partial");
+  assert.equal(workbook.getWorksheet("Details").getCell("I5").value, 123);
 });
 
 test("notification formatter preserves blank lines and alerts only when MM is absent for the whole date", () => {
