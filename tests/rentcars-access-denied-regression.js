@@ -102,6 +102,55 @@ for (const status of [403, 429]) {
   }
 }
 
+test("Chromium's error document ends the search immediately and allows a retry", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { scraper, browser, page, button, calls } = scraperWithStatuses([200]);
+  scraper.looksLikeSearchPage = async () => false;
+  button.click = t.mock.fn();
+  page.evaluate = async () => "chrome-error://chromewebdata/";
+  page.waitForTimeout = t.mock.fn(async (ms) => t.mock.timers.tick(ms));
+
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.error.message, /navigation/i);
+  assert.equal(shouldRetryLocationOutcome(outcome), true);
+  assert.equal(button.click.mock.callCount(), 1);
+  assert.equal(page.waitForTimeout.mock.callCount(), 0);
+  assert.equal(calls.waits, 0);
+});
+
+test("a refusal received while checking the error document takes precedence", async () => {
+  const { scraper, browser, page, emitResponse } = scraperWithStatuses([200]);
+  scraper.looksLikeSearchPage = async () => false;
+  page.evaluate = async () => {
+    await emitResponse(429);
+    return "chrome-error://chromewebdata/";
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.error.accessDenied, true);
+  assert.match(outcome.error.message, /HTTP 429/);
+  assert.equal(shouldRetryLocationOutcome(outcome), false);
+});
+
+test("a temporary execution context loss and a slow document allow delayed results", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { scraper, browser, page, button, calls } = scraperWithStatuses([200]);
+  let polls = 0;
+  button.click = t.mock.fn();
+  scraper.looksLikeSearchPage = async () => polls === 2;
+  page.evaluate = t.mock.fn(async () => {
+    if (!polls) throw new Error("Execution context was destroyed");
+    return "https://example.test/?next=chrome-error://chromewebdata/";
+  });
+  page.waitForTimeout = async (ms) => { polls++; t.mock.timers.tick(ms); };
+
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, true);
+  assert.equal(button.click.mock.callCount(), 1);
+  assert.equal(page.evaluate.mock.callCount(), 2);
+  assert.equal(calls.waits, 1);
+});
+
 test("a denied subresource or iframe does not stop a successful form submission", async () => {
   const { scraper, browser, button, emitResponse, calls } = scraperWithStatuses([200]);
   button.click = async () => {
