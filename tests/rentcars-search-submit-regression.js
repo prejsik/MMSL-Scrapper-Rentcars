@@ -68,6 +68,37 @@ test("search still rejects invalid pickup and actually missing controls", async 
   assert.equal(missing.clicks(), 0);
 });
 
+for (const outcome of ["success", "failure"]) {
+  test(`session cancels the browser close timer on ${outcome}`, async (t) => {
+    const close = t.mock.fn(async () => {
+      if (outcome === "failure") throw new Error("Browser disconnected");
+    });
+    t.mock.method(chromium, "launch", async () => ({ close }));
+    const session = await new RentCarsScraper({ locationConcurrency: 2 }).launchSharedSession();
+    const timer = {};
+    t.mock.method(global, "setTimeout", () => timer);
+    const cancel = t.mock.method(global, "clearTimeout", () => {});
+
+    await session.close();
+    assert.equal(close.mock.callCount(), 1);
+    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(cancel.mock.calls[0].arguments[0], timer);
+  });
+}
+
+test("session waits up to five seconds for an unresponsive browser", async (t) => {
+  t.mock.method(chromium, "launch", async () => ({ close: () => new Promise(() => {}) }));
+  const session = await new RentCarsScraper({ locationConcurrency: 2 }).launchSharedSession();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finished = false;
+  const closing = session.close().then(() => { finished = true; });
+  t.mock.timers.tick(4999);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  t.mock.timers.tick(1);
+  await closing;
+});
+
 test("Playwright navigation Timeout from failed daily runs is eligible for a local retry", () => {
   for (const message of [
     "page.goto: Timeout 30000ms exceeded.",

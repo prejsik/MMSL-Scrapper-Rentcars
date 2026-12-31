@@ -98,10 +98,15 @@ function isEmptyResultOutcome(outcome) {
 }
 
 async function closeBrowserWithTimeout(browser, timeoutMs = 5000) {
-  await Promise.race([
-    browser.close(),
-    delay(timeoutMs)
-  ]).catch(() => {});
+  let timer;
+  try {
+    await Promise.race([
+      browser.close(),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })
+    ]).catch(() => {});
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 class RentCarsScraper {
