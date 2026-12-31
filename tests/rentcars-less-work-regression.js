@@ -408,7 +408,11 @@ test("sequential mode reuses one page and CDP session per scenario, detaches lis
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-reuse-page-"));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   t.mock.method(console, "log", () => {});
-  t.mock.method(global, "setTimeout", (callback) => { setImmediate(callback); return 0; });
+  const events = [];
+  t.mock.method(global, "setTimeout", (callback, ms) => {
+    events.push(ms === 500 ? "pause" : "backoff");
+    return setImmediate(callback);
+  });
 
   const createdPages = [];
   let cdpSessions = 0;
@@ -420,11 +424,14 @@ test("sequential mode reuses one page and CDP session per scenario, detaches lis
       setDefaultTimeout() {},
       setDefaultNavigationTimeout() {},
       mainFrame: () => ({}),
-      goto: async () => ({ status: () => 200 }),
+      goto: async (url) => {
+        if (url === "about:blank") events.push(`blank (${listeners.size} listeners)`);
+        return { status: () => 200 };
+      },
       on: (_event, fn) => listeners.add(fn),
       off: (_event, fn) => listeners.delete(fn),
       isClosed: () => closed,
-      close: async () => { closed = true; },
+      close: async () => { events.push("close"); closed = true; },
       screenshot: async () => {},
       content: async () => "",
       url: () => "https://rentcars.pl"
@@ -443,7 +450,7 @@ test("sequential mode reuses one page and CDP session per scenario, detaches lis
 
   let shouldFailTarget = null;
   const makeSubject = () => {
-    const subject = scraper({ artifactsDir: directory, locationConcurrency: 1, sortOrders: ["price_insurance"] });
+    const subject = scraper({ artifactsDir: directory, requestDelayMs: 500 });
     subject.resolveLocationSearchTargets = async () => [
       { location: "A", value: "1" },
       { location: "B", value: "2" },
@@ -452,6 +459,7 @@ test("sequential mode reuses one page and CDP session per scenario, detaches lis
     subject.acceptCookies = async () => {};
     subject.dismissObstructiveOverlays = async () => {};
     subject.fillSearchForm = async (_page, target) => {
+      events.push(target.location);
       if (target.location === shouldFailTarget) {
         shouldFailTarget = null;
         throw new Error("Could not find the RentCars.pl search button.");
@@ -479,12 +487,44 @@ test("sequential mode reuses one page and CDP session per scenario, detaches lis
   assert.equal(cdpSessions, 1);
   assert.equal(createdPages[0].listeners.size, 0);
   assert.equal(createdPages[0].isClosed(), true);
+  assert.deepEqual(events, ["A", "blank (0 listeners)", "pause", "B", "blank (0 listeners)", "pause", "C", "close"]);
 
   // Target B fails once -> shared page is closed and discarded; C and retry B get a fresh page.
+  events.length = 0;
   shouldFailTarget = "B";
   const retryResult = await makeSubject().run({ browser: {}, context: sharedContext });
   assert.equal(retryResult.successfulCheckCount, 3);
   assert.equal(createdPages.length, 3, "failed check must discard the shared page and allocate a clean one");
   assert.equal(cdpSessions, 3);
   assert.ok(createdPages.every((page) => page.isClosed() && page.listeners.size === 0));
+  assert.deepEqual(events, ["A", "blank (0 listeners)", "pause", "B", "close", "pause", "C",
+    "blank (0 listeners)", "backoff", "B", "close"]);
+});
+
+test("a failed reset discards the page even with no delay and preserves the completed check", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const subject = scraper({ artifactsDir: os.tmpdir(), requestDelayMs: 0 });
+  subject.resolveLocationSearchTargets = async () => [{ location: "A" }, { location: "B" }];
+  const events = [];
+  let pages = 0;
+  const context = {
+    async newPage() {
+      const id = ++pages;
+      return {
+        id,
+        async goto(url, options) {
+          events.push([url, options.waitUntil, options.timeout]);
+          throw new Error("Navigation interrupted");
+        },
+        async close() { events.push(`close ${id}`); }
+      };
+    }
+  };
+  subject.runSingleLocation = async (_browser, target, _context, page) => {
+    events.push(`${target.location} ${page.id}`);
+    return succeeded;
+  };
+  const result = await subject.run({ browser: {}, context });
+  assert.equal(result.successfulCheckCount, 2);
+  assert.deepEqual(events, ["A 1", ["about:blank", "commit", 1000], "close 1", "B 2", "close 2"]);
 });
