@@ -781,19 +781,16 @@ function buildHtmlReport(payload) {
 
     @media screen and (max-width: 720px) {
       @supports (content-visibility: auto) and (contain-intrinsic-block-size: 1px) {
-        /* Keep the last table ready for a jump to the end. Reserve only the grid,
-           so headings and errors retain their natural height. */
-        .scenario:not(:last-of-type) tbody {
+        /* Before the first measurement at 390px: 11 lines × 13.75px + 220px padding
+           + 12px borders. A 10px gap separates rows, with no trailing gap. */
+        .scenario:not(.ready) tbody {
+          --grid-height: calc((var(--row-height, 383.25px) + 10px) * var(--visible-rows, 10) - 10px);
           content-visibility: auto;
-          /* At 390px: 11 lines × 13.75px + 220px padding + 12px borders.
-             The grid adds a 10px gap between rows, never after the last row. */
-          --row-height: 383.25px;
-          contain-intrinsic-block-size: calc((var(--row-height) + 10px) * var(--visible-rows, 10) - 10px);
+          contain-intrinsic-block-size: var(--grid-height);
         }
-        @media (max-width: 389px) {
-          /* Allow one extra wrapped line on narrower phones. */
-          .scenario:not(:last-of-type) tbody { --row-height: 397px; }
-        }
+        /* Browsers remember heights from previous filters. Override them only
+           while a grid is skipped, never constrain rendered rows. */
+        .scenario:not(.ready) tbody.skipped { block-size: var(--grid-height); }
       }
     }
   </style>
@@ -841,6 +838,16 @@ function buildHtmlReport(payload) {
         summary.textContent = checked.length + " wybrane";
       }
     }
+    document.addEventListener("contentvisibilityautostatechange", (event) => {
+      event.target.classList.toggle("skipped", event.skipped);
+    }, true);
+    // The last matching grid is always laid out, even after filtering or resizing.
+    const gridObserver = window.ResizeObserver && new ResizeObserver(([entry]) => {
+      if (!entry.contentRect.height || !matchMedia("screen and (max-width: 720px)").matches) return;
+      const count = entry.target.querySelectorAll("tr:not([hidden])").length;
+      const rowHeight = (entry.contentRect.height + 10) / count - 10;
+      document.body.style.setProperty("--row-height", rowHeight + "px");
+    });
     function applyFilters() {
       const offerView = transmissionControl.value;
       const locationType = locationTypeControl.value;
@@ -851,7 +858,9 @@ function buildHtmlReport(payload) {
       const selectedStates = selectedValues(multiControls[2]);
       const selectedTop1States = selectedValues(multiControls[3]);
       multiControls.forEach(updateMultiSummary);
-      for (const section of document.querySelectorAll(".scenario")) {
+      if (gridObserver) gridObserver.disconnect();
+      let rowsBelow = 0;
+      for (const section of Array.from(document.querySelectorAll(".scenario")).reverse()) {
         const scenarioMatch = (!date || section.dataset.date === date)
           && (!selectedDurations.size || selectedDurations.has(section.dataset.duration));
         let visibleRows = 0;
@@ -869,6 +878,10 @@ function buildHtmlReport(payload) {
         }
         section.hidden = visibleRows === 0;
         section.style.setProperty("--visible-rows", visibleRows);
+        // Keep at least six matching rows ready for End (over 2.5 screens at 390 × 844).
+        section.classList.toggle("ready", rowsBelow < 6);
+        if (!rowsBelow && visibleRows && gridObserver) gridObserver.observe(section.querySelector("tbody"));
+        rowsBelow += visibleRows;
       }
     }
     transmissionControl.addEventListener("input", applyFilters);
