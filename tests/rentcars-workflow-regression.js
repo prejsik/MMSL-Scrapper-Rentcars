@@ -486,6 +486,12 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   const service = fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8");
   assert.match(service, /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
   assert.match(service, /^TimeoutStartSec=7h$/m);
+  assert.match(service, /^Nice=15$/m);
+  assert.match(service, /^IOSchedulingClass=best-effort$/m);
+  assert.match(service, /^IOSchedulingPriority=7$/m);
+  assert.match(service, /^CPUQuota=150%$/m);
+  assert.match(service, /^MemoryHigh=1024M$/m);
+  assert.match(service, /^MemoryMax=1536M$/m);
 
   const nightPlan = buildOvhSlotPlan("night", { now: "2026-12-23T18:17:00Z" });
   assert.equal(nightPlan.reportProfile, "morning");
