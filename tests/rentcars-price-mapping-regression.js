@@ -3,25 +3,67 @@ const assert = require("node:assert/strict");
 const { buildScenarioPayload } = require("../src/rentcars/run");
 const { formatMoney } = require("../src/rentcars/utils");
 
-function mappedOffer(basePrice, protectedPrice) {
-  const payload = buildScenarioPayload({
-    config: { sortOrders: ["price_insurance"] },
+function scenario(results, sortOrders = ["price_insurance"]) {
+  return buildScenarioPayload({
+    config: { sortOrders },
     scenarioConfig: {
       pickupDate: "2026-09-27", pickupTime: "10:00",
       dropoffDate: "2026-09-30", dropoffTime: "10:00",
       baseUrl: "https://rentcars.pl"
     },
     durationDays: 3,
-    results: [{
-      provider: "MM Cars Rental", pickupLocation: "Warszawa, Lotnisko-Okecie",
-      location: "Warszawa", sortOrder: "price_insurance", priceMode: "insurance",
-      totalPrice: 420, basePrice, protectedPrice,
-      priceVerified: true, currency: "PLN", transmission: "automatic", source: "network"
-    }],
+    results,
     failures: []
   });
-  return payload.results[0];
 }
+
+function mappedOffer(basePrice, protectedPrice) {
+  return scenario([{
+    provider: "MM Cars Rental", pickupLocation: "Warszawa, Lotnisko-Okecie",
+    location: "Warszawa", sortOrder: "price_insurance", priceMode: "insurance",
+    totalPrice: 420, basePrice, protectedPrice,
+    priceVerified: true, currency: "PLN", transmission: "automatic", source: "network"
+  }]).results[0];
+}
+
+test("cheapest offers preserve location spelling and ties across all sort orders", () => {
+  const airport = "  Nowe   Miasto ";
+  const payload = scenario([
+    { location: "Nowe Miasto", provider: "A", sortOrder: "price", totalPrice: 120 },
+    { location: "Centrum", pickupLocation: airport, provider: "B", sortOrder: "custom", totalPrice: 80 },
+    { location: "NOWE MIASTO", provider: "C", sortOrder: "suggested", totalPrice: 80 },
+    { location: "Gdynia", provider: "D", sortOrder: "price", totalPrice: 90 }
+  ], ["price", "suggested"]);
+
+  const [first, tied, gdynia, last] = payload.results;
+  assert.equal(first.provider_name, "B");
+  assert.equal(payload.cheapest_overall, first);
+  const cheapest = { Gdynia: gdynia, [airport]: first };
+  const top = {
+    Gdynia: { price: [gdynia], suggested: [] },
+    [airport]: { price: [last], suggested: [tied] }
+  };
+  assert.deepEqual(payload.cheapest_by_location, cheapest);
+  assert.deepEqual(payload.top_3_by_location, top);
+  assert.deepEqual(payload.top_3_plus_mm_by_location, {
+    Gdynia: { top_3_by_sort: top.Gdynia, mm_cars_rental: null },
+    [airport]: { top_3_by_sort: top[airport], mm_cars_rental: null }
+  });
+  for (const ranking of [payload.cheapest_by_location, payload.top_3_by_location, payload.top_3_plus_mm_by_location]) {
+    assert.deepEqual(Object.keys(ranking), ["Gdynia", airport]);
+  }
+});
+
+test("no valid offers leave all location rankings empty", () => {
+  for (const results of [[], [{ location: "Gdynia", totalPrice: NaN }]]) {
+    const payload = scenario(results);
+    assert.deepEqual(payload.results, []);
+    assert.equal(payload.cheapest_overall, null);
+    assert.deepEqual(payload.cheapest_by_location, {});
+    assert.deepEqual(payload.top_3_by_location, {});
+    assert.deepEqual(payload.top_3_plus_mm_by_location, {});
+  }
+});
 
 test("missing optional prices never fabricate an insurance surcharge", () => {
   for (const missing of [null, undefined, "", " "]) {
