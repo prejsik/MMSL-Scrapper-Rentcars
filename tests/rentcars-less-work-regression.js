@@ -249,3 +249,65 @@ test("timeouts everywhere keep the usual two retries", async (t) => {
   const timeouts = await runCounting(t, () => failed("Search submission timed out waiting for RentCars.pl results."));
   assert.equal(timeouts.calls, "ABCDABCDABCD");
 });
+
+test("cli reuses one shared browser session across scenarios and always closes it", async (t) => {
+  const { runCli } = require("../src/rentcars/cli");
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+
+  const sessions = [];
+  const receivedSessions = [];
+  let closed = 0;
+  let shouldThrow = false;
+
+  class FakeScraper {
+    constructor(config) { this.config = config; }
+    async launchSharedSession() {
+      const session = { browser: {}, context: {}, close: async () => { closed += 1; } };
+      sessions.push(session);
+      return session;
+    }
+    async run(sharedSession) {
+      receivedSessions.push(sharedSession);
+      if (shouldThrow) throw new Error("boom");
+      return {
+        results: [{ location: "Warszawa", provider: "MM Cars Rental", totalPrice: 200, currency: "PLN" }],
+        failures: []
+      };
+    }
+  }
+
+  const config = {
+    locations: ["Warszawa"],
+    pickupDateOptions: ["2027-01-10", "2027-01-11"],
+    pickupTime: "10:00",
+    dropoffTime: "10:00",
+    durationDays: [2, 3],
+    sortOrders: ["price_insurance"],
+    outputCsv: path.join(os.tmpdir(), "rentcars-cli-shared.csv"),
+    artifactsDir: path.join(os.tmpdir(), "rentcars-cli-artifacts")
+  };
+
+  await runCli([], {
+    loadConfig: () => config,
+    RentCarsScraper: FakeScraper,
+    printSummary: () => {},
+    writeCsvReport: (targetPath) => targetPath
+  });
+  assert.equal(sessions.length, 1, "CLI must launch only one shared browser session");
+  assert.equal(receivedSessions.length, 4);
+  assert.ok(receivedSessions.every((session) => session === sessions[0]));
+  assert.equal(closed, 1);
+
+  shouldThrow = true;
+  await runCli([], {
+    loadConfig: () => config,
+    RentCarsScraper: FakeScraper,
+    printSummary: () => {},
+    writeCsvReport: (targetPath) => targetPath
+  });
+  assert.equal(sessions.length, 2);
+  assert.equal(closed, 2, "CLI must close the shared browser session when a scenario throws");
+});
