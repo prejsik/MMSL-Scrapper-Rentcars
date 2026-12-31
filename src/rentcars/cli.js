@@ -4,6 +4,8 @@ const path = require("path");
 const { loadConfig, printHelp } = require("./config");
 const { printSummary, writeCsvReport } = require("./report");
 
+const ACCESS_DENIED_EXIT_CODE = 21;
+
 async function runCli(argv = process.argv.slice(2), deps = {}) {
   try {
     const config = (deps.loadConfig || loadConfig)(argv);
@@ -23,9 +25,11 @@ async function runCli(argv = process.argv.slice(2), deps = {}) {
     const ScraperClass = deps.RentCarsScraper || require("./scraper").RentCarsScraper;
     const allResults = [];
     const allFailures = [];
+    let runDenied = false;
     const sharedSession = await new ScraperClass(config).launchSharedSession();
 
     try {
+      scenarioLoop:
       for (const pickupDate of config.pickupDateOptions) {
         for (const durationDays of config.durationDays) {
           const scenarioDropoffDate = addDaysToIsoDate(pickupDate, durationDays);
@@ -43,7 +47,7 @@ async function runCli(argv = process.argv.slice(2), deps = {}) {
           );
 
           const scraper = new ScraperClass(scenarioConfig);
-          const { results, failures } = await scraper.run(sharedSession);
+          const { results, failures, accessDenied } = await scraper.run(sharedSession);
 
           allResults.push(
             ...results.map((item) => ({
@@ -64,6 +68,11 @@ async function runCli(argv = process.argv.slice(2), deps = {}) {
           );
 
           console.log("");
+          if (accessDenied) {
+            runDenied = true;
+            console.error("RentCars.pl denied access. The remaining scenarios were not requested.");
+            break scenarioLoop;
+          }
         }
       }
     } finally {
@@ -77,7 +86,9 @@ async function runCli(argv = process.argv.slice(2), deps = {}) {
     console.log("");
     console.log(`CSV saved to: ${csvPath}`);
 
-    if (!allResults.length) {
+    if (runDenied) {
+      process.exitCode = ACCESS_DENIED_EXIT_CODE;
+    } else if (!allResults.length) {
       process.exitCode = 1;
     }
   } catch (error) {
