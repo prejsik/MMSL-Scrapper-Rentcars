@@ -328,7 +328,7 @@ function humanizeHeader(value) {
   return String(value).replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function styleDataSheet(sheet, headers, rowCount) {
+function styleHeadersAndColumns(sheet, headers, rowCount) {
   const headerRow = sheet.getRow(4);
   headerRow.height = 32;
   headerRow.eachCell((cell) => {
@@ -352,13 +352,37 @@ function styleDataSheet(sheet, headers, rowCount) {
     }
     if (/checks|count|rank|days|attempt/.test(lower)) column.numFmt = "#,##0";
   });
+}
 
-  for (let rowIndex = 5; rowIndex <= rowCount + 4; rowIndex += 1) {
+function freezeStyle(style) {
+  for (const value of Object.values(style)) {
+    if (value && typeof value === "object" && !Object.isFrozen(value)) freezeStyle(value);
+  }
+  return Object.freeze(style);
+}
+
+// ExcelJS caches styles by object identity. Share only finished styles, after
+// per-cell formats and highlights, and keep empty cells without a bottom border.
+function styleDataRows(sheet) {
+  const rowStyle = freezeStyle({
+    font: { name: "Aptos", size: 10, color: { argb: COLORS.text } },
+    alignment: { vertical: "top" }
+  });
+  const valueStyle = {
+    ...rowStyle,
+    border: { bottom: { style: "hair", color: { argb: COLORS.border } } }
+  };
+  const styles = new Map();
+  for (let rowIndex = 5; rowIndex <= sheet.rowCount; rowIndex += 1) {
     const row = sheet.getRow(rowIndex);
-    row.font = { name: "Aptos", size: 10, color: { argb: COLORS.text } };
-    row.alignment = { vertical: "top" };
-    row.eachCell((cell) => {
-      cell.border = { bottom: { style: "hair", color: { argb: COLORS.border } } };
+    row.style = rowStyle;
+    row.eachCell({ includeEmpty: true }, (cell) => {
+      const key = JSON.stringify([cell.type, cell.style]);
+      if (!styles.has(key)) {
+        const base = cell.type === ExcelJS.ValueType.Null ? rowStyle : valueStyle;
+        styles.set(key, freezeStyle({ ...cell.style, ...base }));
+      }
+      cell.style = styles.get(key);
     });
   }
 }
@@ -382,7 +406,7 @@ function addDataSheet(workbook, name, title, subtitle, rows, preferredHeaders = 
       ? rows.map((row) => safeHeaders.map((header) => row?.[header] === "" ? null : row?.[header] ?? null))
       : [safeHeaders.map((header, index) => index === 0 ? "No data" : null)]
   });
-  styleDataSheet(sheet, safeHeaders, Math.max(1, rows.length));
+  styleHeadersAndColumns(sheet, safeHeaders, Math.max(1, rows.length));
 }
 
 function addOverviewSheet(workbook, payload, rows) {
@@ -394,7 +418,7 @@ function addOverviewSheet(workbook, payload, rows) {
     sheet.getCell(index + 5, 1).value = metric;
     sheet.getCell(index + 5, 2).value = value;
   });
-  styleDataSheet(sheet, ["metric", "value"], rows.length);
+  styleHeadersAndColumns(sheet, ["metric", "value"], rows.length);
   sheet.getColumn(1).width = 44;
   sheet.getColumn(2).width = 30;
   sheet.getCell("B15").numFmt = "0.0%";
@@ -462,6 +486,7 @@ function buildWorkbook(payload) {
   addDataSheet(workbook, "Details", "Scenario details", "One row per pickup date, duration, airport, and sort mode.", details);
   addDataSheet(workbook, "Data quality", "Data quality and scraper errors", "Failed checks and scenarios without verified offers. Review these before making price decisions.", qualityRows);
   applySemanticHighlights(workbook);
+  workbook.eachSheet(styleDataRows);
   return workbook;
 }
 
