@@ -163,6 +163,8 @@ function parseMoney(rawValue, fallbackCurrency = "") {
   return { value, currency, raw };
 }
 
+let lastMoneyFormatter;
+
 function formatMoney(value, currency = "") {
   if (!Number.isFinite(value)) {
     return "";
@@ -170,13 +172,21 @@ function formatMoney(value, currency = "") {
 
   if (currency && /^[A-Z]{3}$/.test(currency)) {
     try {
-      return new Intl.NumberFormat("en-US", {
+      if (lastMoneyFormatter?.currency === currency) {
+        return lastMoneyFormatter.formatter.format(value);
+      }
+      const formatter = new Intl.NumberFormat("en-US", {
         style: "currency",
         currency,
         minimumFractionDigits: 2,
         maximumFractionDigits: 2
-      }).format(value);
+      });
+      if (typeof currency === "string") {
+        lastMoneyFormatter = { currency, formatter };
+      }
+      return formatter.format(value);
     } catch {
+      lastMoneyFormatter = undefined;
       return `${value.toFixed(2)} ${currency}`;
     }
   }
