@@ -33,11 +33,25 @@ test("only a settled page without cookie candidates skips the ordered scan", asy
   assert.equal(banner.mock.callCount(), 2, "an inconclusive probe must not skip the scan");
 });
 
+let sharedBrowserPromise = null;
+function getSharedBrowser() {
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = chromium.launch(scraper().resolveLaunchOptions());
+  }
+  return sharedBrowserPromise;
+}
+test.after(async () => {
+  if (!sharedBrowserPromise) return;
+  const browser = await sharedBrowserPromise.catch(() => null);
+  await browser?.close?.().catch(() => {});
+});
+
 test("cookie checks preserve priority, accessible names and retries for late buttons", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const browser = await getSharedBrowser();
+  const context = await browser.newContext({ offline: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const subject = scraper();
   await page.goto("data:text/html,<body></body>");
   await page.waitForTimeout(500);
@@ -96,9 +110,9 @@ test("fast mode reuses cached scripts between checks and never requests images o
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const subject = scraper({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
-  const browser = await chromium.launch(subject.resolveLaunchOptions());
-  t.after(() => browser.close());
+  const browser = await getSharedBrowser();
   const context = await subject.createBrowserContext(browser);
+  t.after(() => context.close());
   for (let check = 0; check < 3; check += 1) {
     const page = await context.newPage();
     await subject.blockUnneededRequests(context, page);
@@ -248,4 +262,151 @@ test("partial or different failures keep the usual two retries", async (t) => {
 test("timeouts everywhere keep the usual two retries", async (t) => {
   const timeouts = await runCounting(t, () => failed("Search submission timed out waiting for RentCars.pl results."));
   assert.equal(timeouts.calls, "ABCDABCDABCD");
+});
+
+test("cli reuses one shared browser session across scenarios and always closes it", async (t) => {
+  const { runCli } = require("../src/rentcars/cli");
+  t.mock.method(console, "log", () => {});
+  t.mock.method(console, "error", () => {});
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+
+  const sessions = [];
+  const receivedSessions = [];
+  let closed = 0;
+  let shouldThrow = false;
+
+  class FakeScraper {
+    constructor(config) { this.config = config; }
+    async launchSharedSession() {
+      const session = { browser: {}, context: {}, close: async () => { closed += 1; } };
+      sessions.push(session);
+      return session;
+    }
+    async run(sharedSession) {
+      receivedSessions.push(sharedSession);
+      if (shouldThrow) throw new Error("boom");
+      return {
+        results: [{ location: "Warszawa", provider: "MM Cars Rental", totalPrice: 200, currency: "PLN" }],
+        failures: []
+      };
+    }
+  }
+
+  const config = {
+    locations: ["Warszawa"],
+    pickupDateOptions: ["2027-01-10", "2027-01-11"],
+    pickupTime: "10:00",
+    dropoffTime: "10:00",
+    durationDays: [2, 3],
+    sortOrders: ["price_insurance"],
+    outputCsv: path.join(os.tmpdir(), "rentcars-cli-shared.csv"),
+    artifactsDir: path.join(os.tmpdir(), "rentcars-cli-artifacts")
+  };
+
+  await runCli([], {
+    loadConfig: () => config,
+    RentCarsScraper: FakeScraper,
+    printSummary: () => {},
+    writeCsvReport: (targetPath) => targetPath
+  });
+  assert.equal(sessions.length, 1, "CLI must launch only one shared browser session");
+  assert.equal(receivedSessions.length, 4);
+  assert.ok(receivedSessions.every((session) => session === sessions[0]));
+  assert.equal(closed, 1);
+
+  shouldThrow = true;
+  await runCli([], {
+    loadConfig: () => config,
+    RentCarsScraper: FakeScraper,
+    printSummary: () => {},
+    writeCsvReport: (targetPath) => targetPath
+  });
+  assert.equal(sessions.length, 2);
+  assert.equal(closed, 2, "CLI must close the shared browser session when a scenario throws");
+});
+
+test("sequential mode reuses one page and CDP session per scenario, detaches listeners, and resets on failure", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-reuse-page-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  t.mock.method(console, "log", () => {});
+  t.mock.method(global, "setTimeout", (callback) => { setImmediate(callback); return 0; });
+
+  const createdPages = [];
+  let cdpSessions = 0;
+  const makeFakePage = () => {
+    const listeners = new Set();
+    let closed = false;
+    const page = {
+      listeners,
+      setDefaultTimeout() {},
+      setDefaultNavigationTimeout() {},
+      mainFrame: () => ({}),
+      goto: async () => ({ status: () => 200 }),
+      on: (_event, fn) => listeners.add(fn),
+      off: (_event, fn) => listeners.delete(fn),
+      isClosed: () => closed,
+      close: async () => { closed = true; },
+      screenshot: async () => {},
+      content: async () => "",
+      url: () => "https://rentcars.pl"
+    };
+    createdPages.push(page);
+    return page;
+  };
+  const sharedContext = {
+    newPage: async () => makeFakePage(),
+    newCDPSession: async () => {
+      cdpSessions += 1;
+      return { send: async () => {} };
+    },
+    close: async () => {}
+  };
+
+  let shouldFailTarget = null;
+  const makeSubject = () => {
+    const subject = scraper({ artifactsDir: directory, locationConcurrency: 1, sortOrders: ["price_insurance"] });
+    subject.resolveLocationSearchTargets = async () => [
+      { location: "A", value: "1" },
+      { location: "B", value: "2" },
+      { location: "C", value: "3" }
+    ];
+    subject.acceptCookies = async () => {};
+    subject.dismissObstructiveOverlays = async () => {};
+    subject.fillSearchForm = async (_page, target) => {
+      if (target.location === shouldFailTarget) {
+        shouldFailTarget = null;
+        throw new Error("Could not find the RentCars.pl search button.");
+      }
+    };
+    subject.submitSearch = async () => {};
+    subject.waitForResults = async () => {};
+    subject.waitForCollectorOffers = async () => {};
+    subject.collectOffersFromCurrentPage = async () => [{
+      provider: "MM Cars Rental",
+      totalPrice: 200,
+      currency: "PLN",
+      priceMode: "insurance",
+      priceVerified: true,
+      transmission: "automatic"
+    }];
+    subject.loadAdditionalResultPages = async () => ({ mmCoverageComplete: true, rankingCoverageComplete: true });
+    return subject;
+  };
+
+  // All 3 airports succeed -> 1 shared page, 1 CDP session, 0 leaked listeners, closed at end of scenario.
+  const okResult = await makeSubject().run({ browser: {}, context: sharedContext });
+  assert.equal(okResult.successfulCheckCount, 3);
+  assert.equal(createdPages.length, 1);
+  assert.equal(cdpSessions, 1);
+  assert.equal(createdPages[0].listeners.size, 0);
+  assert.equal(createdPages[0].isClosed(), true);
+
+  // Target B fails once -> shared page is closed and discarded; C and retry B get a fresh page.
+  shouldFailTarget = "B";
+  const retryResult = await makeSubject().run({ browser: {}, context: sharedContext });
+  assert.equal(retryResult.successfulCheckCount, 3);
+  assert.equal(createdPages.length, 3, "failed check must discard the shared page and allocate a clean one");
+  assert.equal(cdpSessions, 3);
+  assert.ok(createdPages.every((page) => page.isClosed() && page.listeners.size === 0));
 });

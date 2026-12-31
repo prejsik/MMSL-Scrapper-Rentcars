@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
-const { spawnSync } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
 
 const {
@@ -14,6 +14,31 @@ const {
 } = require("../src/rentcars/watchdog");
 
 const ROOT = path.resolve(__dirname, "..");
+const watchdogWorkflow = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-watchdog.yml"), "utf8"));
+
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
+      resolve({
+        status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        stdout: stdout || "",
+        stderr: stderr || ""
+      });
+    });
+  });
+}
+
+function spawnWithInput(command, args, input, options = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], ...options });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("close", (code) => resolve({ status: code ?? 1, stdout, stderr }));
+    child.stdin.end(input);
+  });
+}
 const trustOptions = {
   repository: "mmcars/rentcars",
   defaultBranch: "main"
@@ -483,62 +508,61 @@ test("completion events re-read exact current state even when a stale attempt is
   assert.equal(decideCompletedRunRecovery(stale, runs, trustOptions).action, "none");
 });
 
-test("CLI rejects stale, malformed or truncated list evidence instead of deciding on recovery", () => {
-  for (const payload of [
+test("CLI rejects stale, malformed or truncated list evidence instead of deciding on recovery", async () => {
+  await Promise.all([
     {}, { workflow_runs: [], total_count: 101 },
     { workflow_runs: [trustedRun()], total_count: 1 }
-  ]) {
-    const result = spawnSync(process.execPath, ["src/rentcars/watchdog.js"], {
-      cwd: ROOT, encoding: "utf8", input: JSON.stringify(payload),
+  ].map(async (payload) => {
+    const result = await spawnWithInput(process.execPath, ["src/rentcars/watchdog.js"], JSON.stringify(payload), {
+      cwd: ROOT,
       env: { ...process.env, WATCHDOG_SINCE: "2026-09-30", WATCHDOG_MODE: "schedule" }
     });
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.match(result.stderr, /automatic recovery is blocked/);
-  }
+  }));
 });
 
-test("workflow inspection uses a supported date filter instead of relying on an ignored nonce", () => {
-  const workflow = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-watchdog.yml"), "utf8"));
-  const step = workflow.jobs.watchdog.steps.find((item) => item.name === "Inspect recent RentCars daily runs");
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-watchdog-cache-"));
+test("workflow inspection uses a supported date filter instead of relying on an ignored nonce", async () => {
+  const step = watchdogWorkflow.jobs.watchdog.steps.find((item) => item.name === "Inspect recent RentCars daily runs");
   const old = trustedRun({ run_attempt: 3, has_scrape_jobs: true });
   const replacement = trustedRun({ id: 900, event: "workflow_dispatch", display_title: "RentCars watchdog recovery",
     conclusion: "success", has_scrape_jobs: true, created_at: "2026-09-27T13:13:10Z" });
-  const fixturePath = path.join(directory, "bash-env.sh");
-  const outputPath = path.join(directory, "outputs.txt");
-  fs.writeFileSync(fixturePath, [
-    "date() { if [[ \"$*\" == *%Y-%m-%d* ]]; then printf '%s' '2026-09-25'; else command date \"$@\"; fi; }",
-    "export -f date",
-    "curl() {",
-    "  local argument",
-    "  for argument in \"$@\"; do",
-    "    if [[ \"$argument\" == https://*created=%3E%3D* ]]; then printf '%s' \"$FRESH_RUNS\"; return 0; fi",
-    "  done",
-    "  printf '%s' \"$CACHED_RUNS\"",
-    "}", "export -f curl"
-  ].join("\n"));
-  try {
-    for (const [payload, expectedAction] of [
-      [{ workflow_runs: [replacement, old], total_count: 2 }, "none"],
-      [{ workflow_runs: [], total_count: 101 }, "inspection_failed"]
-    ]) {
-      const result = spawnSync(process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash",
-      ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
-        cwd: ROOT, encoding: "utf8", env: { ...process.env, ...workflowRunEnv,
-          BASH_ENV: fixturePath.replaceAll("\\", "/"), GITHUB_OUTPUT: outputPath.replaceAll("\\", "/"),
-          GITHUB_TOKEN: "test-token", GITHUB_REPOSITORY: "mmcars/rentcars", GITHUB_RUN_ID: "901", GITHUB_RUN_ATTEMPT: "1",
-          DEFAULT_BRANCH: "main", WATCHDOG_MODE: "schedule", WATCHDOG_NOW: "2026-09-27T16:00:00Z",
-          CACHED_RUNS: JSON.stringify({ workflow_runs: [old], total_count: 1 }),
-          FRESH_RUNS: JSON.stringify(payload) }
-      });
+  const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+  await Promise.all([
+    [{ workflow_runs: [replacement, old], total_count: 2 }, "none"],
+    [{ workflow_runs: [], total_count: 101 }, "inspection_failed"]
+  ].map(async ([payload, expectedAction]) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-watchdog-cache-"));
+    const fixturePath = path.join(directory, "bash-env.sh");
+    const outputPath = path.join(directory, "outputs.txt");
+    fs.writeFileSync(fixturePath, [
+      "date() { if [[ \"$*\" == *%Y-%m-%d* ]]; then printf '%s' '2026-09-25'; else command date \"$@\"; fi; }",
+      "export -f date",
+      "curl() {",
+      "  local argument",
+      "  for argument in \"$@\"; do",
+      "    if [[ \"$argument\" == https://*created=%3E%3D* ]]; then printf '%s' \"$FRESH_RUNS\"; return 0; fi",
+      "  done",
+      "  printf '%s' \"$CACHED_RUNS\"",
+      "}", "export -f curl"
+    ].join("\n"));
+    try {
+      const result = await execFileAsync(bash,
+        ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
+          cwd: ROOT, env: { ...process.env, ...workflowRunEnv,
+            BASH_ENV: fixturePath.replaceAll("\\", "/"), GITHUB_OUTPUT: outputPath.replaceAll("\\", "/"),
+            GITHUB_TOKEN: "test-token", GITHUB_REPOSITORY: "mmcars/rentcars", GITHUB_RUN_ID: "901", GITHUB_RUN_ATTEMPT: "1",
+            DEFAULT_BRANCH: "main", WATCHDOG_MODE: "schedule", WATCHDOG_NOW: "2026-09-27T16:00:00Z",
+            CACHED_RUNS: JSON.stringify({ workflow_runs: [old], total_count: 1 }),
+            FRESH_RUNS: JSON.stringify(payload) }
+        });
       assert.equal(result.status, 0, result.stderr);
       const output = fs.readFileSync(outputPath, "utf8");
       assert.ok(output.includes(`action=${expectedAction}`), output);
       assert.doesNotMatch(output, /exhausted|rerun|dispatch/);
-      fs.unlinkSync(outputPath);
-    }
-  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }));
 });
 
 test("watchdog reports reporting-only failure without dispatching or rerunning", () => {
@@ -552,13 +576,13 @@ test("watchdog reports reporting-only failure without dispatching or rerunning",
   assert.doesNotMatch(branch, /\/rerun|\/dispatches/);
 });
 
-test("retry rechecks current status and attempt immediately before the POST", () => {
-  const workflow = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-watchdog.yml"), "utf8"));
-  const step = workflow.jobs.watchdog.steps.find((item) => item.name === "Recover or report RentCars daily status");
-  for (const [changes, expectedPosts] of [
+test("retry rechecks current status and attempt immediately before the POST", async () => {
+  const step = watchdogWorkflow.jobs.watchdog.steps.find((item) => item.name === "Recover or report RentCars daily status");
+  const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+  await Promise.all([
     [{ conclusion: "cancelled" }, 0], [{ conclusion: "success" }, 0],
     [{ run_attempt: 2 }, 0], [{ status: "in_progress", conclusion: null }, 0], [{}, 1]
-  ]) {
+  ].map(async ([changes, expectedPosts]) => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-watchdog-retry-"));
     const fixturePath = path.join(directory, "bash-env.sh");
     const capturePath = path.join(directory, "requests.txt");
@@ -568,9 +592,9 @@ test("retry rechecks current status and attempt immediately before the POST", ()
       "}", "export -f curl"
     ].join("\n"));
     try {
-      const result = spawnSync(process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash",
+      const result = await execFileAsync(bash,
         ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step.run], {
-          cwd: ROOT, encoding: "utf8", env: { ...process.env,
+          cwd: ROOT, env: { ...process.env,
             BASH_ENV: fixturePath.replaceAll("\\", "/"), CAPTURE: capturePath.replaceAll("\\", "/"),
             ACTION: "rerun", TARGET_RUN_ID: "801", TARGET_RUN_ATTEMPT: "1",
             DEFAULT_BRANCH: "main", GITHUB_TOKEN: "test-token", GITHUB_REPOSITORY: "mmcars/rentcars",
@@ -582,5 +606,5 @@ test("retry rechecks current status and attempt immediately before the POST", ()
       const posts = fs.existsSync(capturePath) ? fs.readFileSync(capturePath, "utf8").trim().split("\n").length : 0;
       assert.equal(posts, expectedPosts, JSON.stringify(changes));
     } finally { fs.rmSync(directory, { recursive: true, force: true }); }
-  }
+  }));
 });

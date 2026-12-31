@@ -2,15 +2,31 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { execFile, spawnSync } = require("node:child_process");
 const test = require("node:test");
 const vm = require("node:vm");
 const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
 
 const ROOT = path.resolve(__dirname, "..");
+const workflowCache = new Map();
 
 function workflow(relativePath) {
-  return yaml.parse(fs.readFileSync(path.join(ROOT, relativePath), "utf8"));
+  if (!workflowCache.has(relativePath)) {
+    workflowCache.set(relativePath, yaml.parse(fs.readFileSync(path.join(ROOT, relativePath), "utf8")));
+  }
+  return workflowCache.get(relativePath);
+}
+
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
+      resolve({
+        status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        stdout: stdout || "",
+        stderr: stderr || ""
+      });
+    });
+  });
 }
 
 function trustedRun(overrides = {}) {
@@ -101,7 +117,7 @@ test("cancelling a daily run blocks merging and publishing its partial report", 
   }
 });
 
-function executeNotification({ withBody, pagesSiteAvailable = true, metadataAttempt = "2", metadataRunId = "77",
+async function executeNotification({ withBody, pagesSiteAvailable = true, metadataAttempt = "2", metadataRunId = "77",
   malformedMetadata = false, htmlStatus = "200", htmlMarker = true, staleHtml = false,
   localHtmlAvailable = true, reportProfile = "afternoon", notificationPayload, mergeResult = "success",
   expectedMetadataRequests, workflowName = "daily", htmlExitCode = 0 }) {
@@ -184,9 +200,8 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
   ].join("\n"), "utf8");
 
   try {
-    const result = spawnSync(bashPath, ["--noprofile", "--norc", "-eo", "pipefail", "-c", sendStep.run], {
+    const result = await execFileAsync(bashPath, ["--noprofile", "--norc", "-eo", "pipefail", "-c", sendStep.run], {
       cwd: tempDir,
-      encoding: "utf8",
       env: {
         ...process.env,
         BASH_ENV: bashEnvPath.replaceAll("\\", "/"),
@@ -231,35 +246,53 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
   }
 }
 
-test("daily and OVH notifications request compressed HTML and reject curl errors even with matching HTML and HTTP 200", () => {
-  for (const workflowName of ["daily", "publish-ovh"]) {
+test("daily and OVH notifications request compressed HTML and reject curl errors even with matching HTML and HTTP 200", { concurrency: true }, async () => {
+  await Promise.all(["daily", "publish-ovh"].map(async (workflowName) => {
     const options = { workflowName, withBody: true };
-    assert.match(executeNotification({ ...options, expectedMetadataRequests: 1 }), /report\.html/);
-    const failed = executeNotification({ ...options, htmlExitCode: 18, expectedMetadataRequests: 18 });
+    const [ok, failed] = await Promise.all([
+      executeNotification({ ...options, expectedMetadataRequests: 1 }),
+      executeNotification({ ...options, htmlExitCode: 18, expectedMetadataRequests: 18 })
+    ]);
+    assert.match(ok, /report\.html/);
     assert.doesNotMatch(failed, /report\.html/);
     assert.match(failed, /Raport nie trafił na stronę/);
-  }
+  }));
 });
 
-test("daily notification sends one verified report link or one bounded link-free fallback", () => {
+test("daily notification sends one verified report link or one bounded link-free fallback", { concurrency: true }, async () => {
   const execute = executeNotification;
   const linkCount = (message) => (message.match(/https?:\/\//g) || []).length;
 
-  const successMessage = execute({ withBody: true, notificationPayload: {
-    run_status: "complete",
-    execution_started_at: "2026-11-25T18:17:00.000Z",
-    execution_duration_ms: 4363000,
-    generated_at: "2026-11-25T19:29:43.000Z"
-  } });
+  const [
+    successMessage,
+    morningSuccessMessage,
+    noJsonMessage,
+    pagesFailureMessage,
+    staleAttemptMessage,
+    invalidHtml404,
+    invalidHtmlMarker
+  ] = await Promise.all([
+    execute({ withBody: true, notificationPayload: {
+      run_status: "complete",
+      execution_started_at: "2026-11-25T18:17:00.000Z",
+      execution_duration_ms: 4363000,
+      generated_at: "2026-11-25T19:29:43.000Z"
+    } }),
+    execute({ withBody: true, reportProfile: "morning" }),
+    execute({ withBody: false }),
+    execute({ withBody: true, pagesSiteAvailable: false }),
+    execute({ withBody: true, metadataAttempt: "1" }),
+    execute({ withBody: true, htmlStatus: "404" }),
+    execute({ withBody: true, htmlMarker: false })
+  ]);
+
   assert.equal((successMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.match(successMessage, /Godzina startu: 25\.11\.2026, 19:17\nCzas trwania: 1 godz\. 12 min 43 s\nWygenerowano: 25\.11\.2026, 20:29/);
   assert.match(successMessage, /Raport:\nhttps:\/\/reports\.example\.test\/rentcars\/afternoon\/report\.html\n$/);
 
-  const morningSuccessMessage = execute({ withBody: true, reportProfile: "morning" });
   assert.equal((morningSuccessMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.match(morningSuccessMessage, /Raport:\nhttps:\/\/reports\.example\.test\/rentcars\/morning\/report\.html\n$/);
 
-  const noJsonMessage = execute({ withBody: false });
   assert.equal((noJsonMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.match(noJsonMessage, /brak szczegółów \(plan=success, scrape=success, merge=success\)/);
   assert.match(noJsonMessage, /Raport:\nhttps:\/\/reports\.example\.test\/rentcars\/afternoon\/report\.html\n$/);
@@ -269,44 +302,41 @@ test("daily notification sends one verified report link or one bounded link-free
     assert.doesNotMatch(message, /Artifact backup|GitHub Actions run|github\.test/);
   }
 
-  const pagesFailureMessage = execute({ withBody: true, pagesSiteAvailable: false });
   assert.equal(linkCount(pagesFailureMessage), 0, "an unpublished report sends no links");
   assert.equal((pagesFailureMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.doesNotMatch(pagesFailureMessage, /report\.html/);
   assert.match(pagesFailureMessage, /Raport nie trafił na stronę\. Napisz do Bartka, żeby sprawdził i opublikował\.\n$/);
 
-  const staleAttemptMessage = execute({ withBody: true, metadataAttempt: "1" });
   assert.equal((staleAttemptMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.doesNotMatch(staleAttemptMessage, /report\.html/);
   assert.match(staleAttemptMessage, /Raport nie trafił na stronę/);
 
-  for (const failure of [{ htmlStatus: "404" }, { htmlMarker: false }]) {
-    const invalidHtmlMessage = execute({ withBody: true, ...failure });
+  for (const invalidHtmlMessage of [invalidHtml404, invalidHtmlMarker]) {
     assert.doesNotMatch(invalidHtmlMessage, /report\.html/);
     assert.match(invalidHtmlMessage, /Raport nie trafił na stronę/);
   }
 });
 
-test("fresh metadata with modified stale HTML keeps the notification link-free after eighteen checks", () => {
-  const message = executeNotification({ withBody: true, staleHtml: true, expectedMetadataRequests: 18 });
+test("fresh metadata with modified stale HTML keeps the notification link-free after eighteen checks", { concurrency: true }, async () => {
+  const message = await executeNotification({ withBody: true, staleHtml: true, expectedMetadataRequests: 18 });
   assert.doesNotMatch(message, /Raport:|report\.html/);
   assert.match(message, /Raport nie trafił na stronę\. Napisz do Bartka, żeby sprawdził i opublikował\.\n$/);
 });
 
-test("notification requires local artifact HTML and valid current run identity", () => {
-  for (const options of [
+test("notification requires local artifact HTML and valid current run identity", { concurrency: true }, async () => {
+  const messages = await Promise.all([
     { localHtmlAvailable: false, expectedMetadataRequests: 0 },
     { metadataRunId: "76", expectedMetadataRequests: 18 },
     { malformedMetadata: true, expectedMetadataRequests: 18 }
-  ]) {
-    const message = executeNotification({ withBody: true, ...options });
+  ].map((options) => executeNotification({ withBody: true, ...options })));
+  for (const message of messages) {
     assert.doesNotMatch(message, /Raport:|report\.html/);
     assert.match(message, /Raport nie trafił na stronę\. Napisz do Bartka, żeby sprawdził i opublikował\.\n$/);
   }
 });
 
-test("failed partial merge still notifies its real status and may link its exact published artifact", () => {
-  const message = executeNotification({ withBody: true, mergeResult: "failure", notificationPayload: {
+test("failed partial merge still notifies its real status and may link its exact published artifact", { concurrency: true }, async () => {
+  const message = await executeNotification({ withBody: true, mergeResult: "failure", notificationPayload: {
     run_status: "partial", completed_scenario_count: 1, expected_scenario_count: 2,
     successful_check_count: 1, failed_check_count: 0, missing_check_count: 1, expected_check_count: 2,
     scenarios: []
@@ -385,7 +415,7 @@ test("19:17 and 10:17 slots keep separate horizons, titles and reports while Git
   assert.equal(send.env.TELEGRAM_CHAT_ID, "${{ secrets.TELEGRAM_CHAT_ID }}");
 });
 
-test("schedule gate skips slots already started and keeps day, night, retry and manual date ranges", () => {
+test("schedule gate skips slots already started and keeps day, night, retry and manual date ranges", { concurrency: true }, async () => {
   const daily = workflow(".github/workflows/rentcars-daily.yml");
   const steps = daily.jobs.plan.steps;
   const gate = steps.find(step => step.id === "gate");
@@ -415,7 +445,7 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
       [ghRun(40, "workflow_dispatch", "RentCars daily run", "2026-07-15T17:17:02Z")], false, true, 60, ""],
     ["schedule", "night", "2026-07-15", [], true, true, 60, ""]
   ];
-  for (const [event, slot, date, earlierRuns, ghFails, shouldRun, expectedDays, inputDays] of cases) {
+  await Promise.all(cases.map(async ([event, slot, date, earlierRuns, ghFails, shouldRun, expectedDays, inputDays]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-schedule-"));
     const label = `${date}: ${event} ${slot || "manual"} after ${earlierRuns.map(run => run.display_title).join(", ") || "nothing"}${ghFails ? " (API down)" : ""}`;
     try {
@@ -444,12 +474,12 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
         INPUT_LOCATIONS: "", INPUT_DURATIONS: "", INPUT_SPEED_MODE: "",
         INPUT_SORT_ORDERS: "", INPUT_LOCATION_CONCURRENCY: "" };
       delete env.REPORT_PROFILE;
-      const gateResult = spawnSync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", interpolate(gate.run)],
-        { cwd: ROOT, env, encoding: "utf8" });
+      const gateResult = await execFileAsync(bash, ["--noprofile", "--norc", "-eo", "pipefail", "-c", interpolate(gate.run)],
+        { cwd: ROOT, env });
       assert.equal(gateResult.status, 0, gateResult.stderr);
       assert.match(fs.readFileSync(output, "utf8"), new RegExp(`should_run=${shouldRun}`), label);
       if (ghFails) assert.match(gateResult.stdout, /::warning::Could not check earlier runs/);
-      const result = spawnSync(bash, ["-eo", "pipefail", "-c", interpolate(options.run)], { cwd: ROOT, env, encoding: "utf8" });
+      const result = await execFileAsync(bash, ["-eo", "pipefail", "-c", interpolate(options.run)], { cwd: ROOT, env });
       assert.equal(result.status, 0, result.stderr);
       const values = Object.fromEntries(fs.readFileSync(output, "utf8").trim().split(/\r?\n/).map(line => {
         const index = line.indexOf("="); return [line.slice(0, index), line.slice(index + 1)];
@@ -470,7 +500,7 @@ test("schedule gate skips slots already started and keeps day, night, retry and 
         assert.equal(JSON.parse(values.matrix).include.length, Math.ceil(expectedDays / 3));
       }
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-  }
+  }));
 });
 
 test("OVH timers and publish workflow run politely on OVH with reduced horizon and verified Pages deployment", () => {
@@ -486,6 +516,12 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   const service = fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8");
   assert.match(service, /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
   assert.match(service, /^TimeoutStartSec=7h$/m);
+  assert.match(service, /^Nice=15$/m);
+  assert.match(service, /^IOSchedulingClass=best-effort$/m);
+  assert.match(service, /^IOSchedulingPriority=7$/m);
+  assert.match(service, /^CPUQuota=150%$/m);
+  assert.match(service, /^MemoryHigh=1024M$/m);
+  assert.match(service, /^MemoryMax=1536M$/m);
 
   const nightPlan = buildOvhSlotPlan("night", { now: "2026-12-23T18:17:00Z" });
   assert.equal(nightPlan.reportProfile, "morning");
@@ -637,7 +673,7 @@ test("notification formatter CLI rejects malformed source JSON", () => {
   }
 });
 
-test("smoke validation rejects partial, error, malformed, and missing JSON after exit zero", () => {
+test("smoke validation rejects partial, error, malformed, and missing JSON after exit zero", { concurrency: true }, async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-smoke-validation-"));
   const helperPath = path.join(ROOT, "src/rentcars/validateSmokeResult.js");
   const cases = [
@@ -689,16 +725,6 @@ test("smoke validation rejects partial, error, malformed, and missing JSON after
 
   try {
     assert.equal(fs.existsSync(helperPath), true, "smoke validation CLI must exist");
-    for (const fixture of cases) {
-      const inputPath = path.join(tempDir, fixture.file);
-      if (fixture.contents != null) {
-        fs.writeFileSync(inputPath, fixture.contents, "utf8");
-      }
-      const result = spawnSync(process.execPath, [helperPath, "0", inputPath], { encoding: "utf8" });
-      assert.notEqual(result.status, 0, `${fixture.name} result must fail validation`);
-      assert.match(result.stderr, /smoke|JSON|ENOENT|complete/i);
-    }
-
     const validPath = path.join(tempDir, "blank-status.json");
     fs.writeFileSync(validPath, JSON.stringify({
       run_status: "complete",
@@ -710,9 +736,26 @@ test("smoke validation rejects partial, error, malformed, and missing JSON after
       failed_check_count: 0,
       missing_check_count: 0
     }), "utf8");
-    const blankStatus = spawnSync(process.execPath, [helperPath, "", validPath], { encoding: "utf8" });
-    assert.notEqual(blankStatus.status, 0, "blank subprocess status must fail validation");
-    assert.match(blankStatus.stderr, /subprocess status is invalid/i);
+
+    const results = await Promise.all([
+      ...cases.map(async (fixture) => {
+        const inputPath = path.join(tempDir, fixture.file);
+        if (fixture.contents != null) {
+          fs.writeFileSync(inputPath, fixture.contents, "utf8");
+        }
+        return { fixture, result: await execFileAsync(process.execPath, [helperPath, "0", inputPath]) };
+      }),
+      execFileAsync(process.execPath, [helperPath, "", validPath]).then((result) => ({ blank: true, result }))
+    ]);
+    for (const entry of results) {
+      if (entry.blank) {
+        assert.notEqual(entry.result.status, 0, "blank subprocess status must fail validation");
+        assert.match(entry.result.stderr, /subprocess status is invalid/i);
+      } else {
+        assert.notEqual(entry.result.status, 0, `${entry.fixture.name} result must fail validation`);
+        assert.match(entry.result.stderr, /smoke|JSON|ENOENT|complete/i);
+      }
+    }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -749,6 +792,12 @@ test("smoke validation accepts a complete zero-error result", () => {
 test("smoke workflow runs npm test on push without hitting RentCars.pl from GitHub Actions", () => {
   const smoke = workflow(".github/workflows/rentcars-smoke.yml");
   const steps = smoke.jobs.smoke.steps;
+  assert.equal(smoke.concurrency?.["cancel-in-progress"], true);
+  assert.ok(steps.some((step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.cache/ms-playwright"));
+  const binaryInstall = steps.find((step) => step.run === "npx playwright install chromium");
+  assert.ok(binaryInstall);
+  assert.match(String(binaryInstall.if || ""), /cache-hit != 'true'/);
+  assert.ok(steps.some((step) => step.run === "npx playwright install-deps chromium"));
   assert.ok(steps.some((step) => step.run === "npm test"));
   assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
 });
