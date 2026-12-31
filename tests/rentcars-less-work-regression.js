@@ -171,6 +171,56 @@ async function runCounting(t, outcomeFor) {
 const failed = (message) => ({ ok: false, error: new Error(message) });
 const succeeded = { ok: true, cheapest: { provider: "MM", totalPrice: 100, currency: "PLN" }, results: [] };
 
+function dynamicLocations(t, goto) {
+  const artifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-locations-"));
+  t.after(() => fs.rmSync(artifactsDir, { recursive: true, force: true }));
+  const subject = scraper({ artifactsDir, locations: ["Test, Lotnisko", "Warszawa"], sortOrders: ["price", "price_insurance"] });
+  const page = {
+    setDefaultTimeout() {}, setDefaultNavigationTimeout() {},
+    goto: t.mock.fn(goto), close: t.mock.fn(async () => {}),
+    waitForSelector: t.mock.fn(async () => {}), evaluate: async () => [],
+    screenshot: async () => {}, content: async () => "<p>Denied</p>"
+  };
+  t.mock.method(subject, "acceptCookies", async () => {});
+  t.mock.method(subject, "runSingleLocation", async () => succeeded);
+  const run = () => subject.run({ browser: {}, context: { newPage: async () => page } });
+  return { subject, page, run };
+}
+
+for (const status of [403, 429]) {
+  test(`HTTP ${status} while loading dynamic locations stops before cookie checks, selector waits and searches`, async (t) => {
+    const { subject, page, run } = dynamicLocations(t, async () => ({ status: () => status }));
+    const result = await run();
+    assert.equal(page.goto.mock.callCount(), 1);
+    assert.equal(page.close.mock.callCount(), 1);
+    assert.equal(subject.acceptCookies.mock.callCount(), 0);
+    assert.equal(page.waitForSelector.mock.callCount(), 0);
+    assert.equal(subject.runSingleLocation.mock.callCount(), 0);
+    assert.equal(result.accessDenied, true);
+    assert.equal(result.successfulCheckCount, 0);
+    assert.equal(result.failedCheckCount, 1);
+    assert.equal(result.skippedCheckCount, 5);
+    assert.deepEqual(result.expectedTargets.map(target => target.status), ["failed", "skipped", "skipped", "skipped", "skipped", "skipped"]);
+    assert.equal(result.failures[0].location, "Test, Lotnisko");
+    assert.equal(result.failures[0].sortOrder, "price");
+    assert.equal(result.failures[0].attemptCount, 1);
+    assert.match(result.failures[0].error, new RegExp(`HTTP ${status}`));
+    assert.equal(fs.readFileSync(path.join(subject.config.artifactsDir, "test-lotnisko-price.html"), "utf8"), "<p>Denied</p>");
+  });
+}
+
+test("other HTTP errors keep the location fallback and network errors still propagate", async (t) => {
+  const { run } = dynamicLocations(t, async () => ({ status: () => 500 }));
+  const result = await run();
+  assert.equal(result.accessDenied, false);
+  assert.equal(result.successfulCheckCount, 6);
+
+  const offline = dynamicLocations(t, async () => { throw new Error("net::ERR_INTERNET_DISCONNECTED"); });
+  await assert.rejects(offline.run(), /ERR_INTERNET_DISCONNECTED/);
+  assert.equal(offline.page.close.mock.callCount(), 1);
+  assert.equal(offline.subject.runSingleLocation.mock.callCount(), 0);
+});
+
 test("a term without any offers is confirmed with one location instead of repeating all of them twice", async (t) => {
   const { calls, result } = await runCounting(t, () => failed("No offers could be extracted from the results page."));
   assert.equal(calls, "ABCDA");
