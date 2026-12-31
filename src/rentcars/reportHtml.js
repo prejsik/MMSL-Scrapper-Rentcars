@@ -778,6 +778,24 @@ function buildHtmlReport(payload) {
       td:nth-child(10)::before { content: "Pozycja MM"; }
       td:nth-child(11)::before { content: "Tańsze oferty"; }
     }
+
+    @media screen and (max-width: 720px) {
+      @supports (content-visibility: auto) and (contain-intrinsic-block-size: 1px) {
+        /* Keep the last table ready for a jump to the end. Reserve only the grid,
+           so headings and errors retain their natural height. */
+        .scenario:not(:last-of-type) tbody {
+          content-visibility: auto;
+          /* At 390px: 11 lines × 13.75px + 220px padding + 12px borders.
+             The grid adds a 10px gap between rows, never after the last row. */
+          --row-height: 383.25px;
+          contain-intrinsic-block-size: calc((var(--row-height) + 10px) * var(--visible-rows, 10) - 10px);
+        }
+        @media (max-width: 389px) {
+          /* Allow one extra wrapped line on narrower phones. */
+          .scenario:not(:last-of-type) tbody { --row-height: 397px; }
+        }
+      }
+    }
   </style>
 </head>
 <body data-offer-view="all">
@@ -850,6 +868,7 @@ function buildHtmlReport(payload) {
           if (visible) visibleRows += 1;
         }
         section.hidden = visibleRows === 0;
+        section.style.setProperty("--visible-rows", visibleRows);
       }
     }
     transmissionControl.addEventListener("input", applyFilters);
