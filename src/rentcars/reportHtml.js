@@ -780,7 +780,7 @@ function buildHtmlReport(payload) {
     }
 
     @media screen and (max-width: 720px) {
-      @supports (content-visibility: auto) and (contain-intrinsic-block-size: 1px) {
+      @supports (content-visibility: auto) and (contain-intrinsic-block-size: 1px) and (overflow-anchor: auto) {
         /* Before the first measurement at 390px: 11 lines × 13.75px + 220px padding
            + 12px borders. A 10px gap separates rows, with no trailing gap. */
         .scenario:not(.ready) tbody {
