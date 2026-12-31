@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { existsSync } = require("node:fs");
+const { chromium } = require("playwright");
 const { buildDetailRows, buildWorkbook } = require("../src/rentcars/reportXlsx");
 const { buildHtmlReport } = require("../src/rentcars/reportHtml");
 
@@ -110,6 +112,36 @@ test("HTML distinguishes unknown MM from confirmed absence and filters them sepa
   assert.match(html, /value="unknown"/);
   assert.match(html, /brak MM Cars Rental: 1/);
   assert.match(html, /niepotwierdzona obecno\u015b\u0107 MM: 1/);
+});
+
+test("HTML reserves space only for visible rows on small screens and renders print normally", async (t) => {
+  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
+  await page.setContent(buildHtmlReport(payload(Array(20).fill(input))));
+  const rows = page.locator("tbody tr:not([hidden])");
+  const grid = page.locator("tbody").nth(18);
+  const visibility = () => grid.evaluate((body) => getComputedStyle(body).contentVisibility);
+  const height = (row) => row.getBoundingClientRect().height;
+  assert.equal(await visibility(), "auto");
+  assert.equal(await rows.count(), 20);
+  const rowHeight = await rows.first().evaluate(height);
+  assert.equal(await grid.evaluate(height), rowHeight);
+  await page.selectOption("#filter-location-type", "all");
+  assert.equal(await rows.count(), 40);
+  assert.equal(await grid.evaluate(height), 2 * rowHeight + 10);
+  await page.selectOption("#filter-location-type", "airport");
+  assert.equal(await grid.evaluate(height), rowHeight);
+  assert.equal(await page.locator("tbody").last().evaluate((body) => getComputedStyle(body).contentVisibility), "visible");
+
+  await page.setViewportSize({ width: 721, height: 844 });
+  assert.equal(await visibility(), "visible");
+  await page.setViewportSize({ width: 720, height: 844 });
+  assert.equal(await visibility(), "auto");
+  await page.emulateMedia({ media: "print" });
+  assert.equal(await visibility(), "visible");
 });
 
 test("observed MM stays present in HTML even when the automatic search is incomplete", () => {
