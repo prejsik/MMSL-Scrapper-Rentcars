@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -20,22 +21,25 @@ function response(status) {
 
 function scraperWithStatuses(statuses) {
   const visited = [];
-  let onResponse = () => {};
   const mainFrame = {};
-  const emitResponse = (status, { navigation = true, frame = mainFrame } = {}) => onResponse({
-    status: () => status, frame: () => frame, request: () => ({ isNavigationRequest: () => navigation }),
+  const request = ({ navigation = true, frame = mainFrame } = {}) => ({
+    isNavigationRequest: () => navigation, frame: () => frame
+  });
+  const failRequest = (options) => page.emit("requestfailed", request(options));
+  const emitResponse = (status, options) => page.emit("response", {
+    status: () => status, frame: request(options).frame, request: () => request(options),
     url: () => "", headers: () => ({})
   });
   const button = {
     first() { return this; }, filter() { return this; }, isVisible: async () => true,
     click: async () => emitResponse(200)
   };
-  const page = {
+  const page = Object.assign(new EventEmitter(), {
     locator: () => button, getByRole: () => button,
     mainFrame: () => mainFrame,
     goto: async (url) => { visited.push(url); return response(statuses[visited.length - 1] ?? 200); },
-    setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, on(_event, handler) { onResponse = handler; }, url: () => visited.at(-1)
-  };
+    setDefaultTimeout() {}, setDefaultNavigationTimeout() {}, url: () => visited.at(-1)
+  });
   const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 1000,
     transmission: "any", pickupDate: "2027-01-12", dropoffDate: "2027-01-15", pickupTime: "10:00", dropoffTime: "10:00" });
   const calls = { form: 0, waits: 0 };
@@ -51,7 +55,7 @@ function scraperWithStatuses(statuses) {
     priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
   scraper.findLoadMoreControl = async () => null;
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
-  return { scraper, browser, visited, calls, emitResponse, button, page };
+  return { scraper, browser, visited, calls, emitResponse, failRequest, button, page };
 }
 
 const target = { requestedLocation: "Krakow", location: "Kraków, Lotnisko-Balice", value: "2",
@@ -122,6 +126,123 @@ function useResultPolling({ scraper, page }, { loading, result }) {
     ? { first: () => ({ isVisible: result }) }
     : locator(selector);
 }
+
+function resultWaits(t, pager = false) {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const fixture = pager ? scraperWithPager(t, async () => {}) : scraperWithStatuses([200]);
+  const { scraper, page, click } = fixture;
+  const firstPage = () => pager && !click.mock.callCount();
+  useResultPolling(fixture, { loading: async () => false, result: async () => firstPage() });
+  delete scraper.waitForCollectorOffers;
+  scraper.captureResultPageSignature = async () => firstPage() ? '["MM"]' : "[]";
+  scraper.collectOffersFromCurrentPage = async () => firstPage() ? [{
+    provider: "MM Cars Rental", totalPrice: 200, currency: "PLN", priceMode: "insurance",
+    priceVerified: true, transmission: "automatic"
+  }] : [];
+  const waits = [];
+  const tick = (ms) => {
+    t.mock.timers.tick(ms);
+    waits.push(ms);
+    fixture.onWait?.(ms);
+  };
+  page.waitForTimeout = async (ms) => tick(ms);
+  t.mock.method(global, "setTimeout", (callback, ms) => {
+    tick(ms);
+    return setImmediate(callback);
+  });
+  fixture.waits = waits;
+  return fixture;
+}
+
+for (const pager of [false, true]) {
+  for (const late of [false, true]) {
+    test(`main navigation failure during ${pager ? "pagination" : "search"} stops ${late ? "network" : "result"} polling`, async (t) => {
+      const fixture = resultWaits(t, pager);
+      const { scraper, browser, page, failRequest, waits } = fixture;
+      const trigger = late ? (pager ? 100 : 300) : 400;
+      fixture.onWait = (ms) => {
+        if (ms !== trigger) return;
+        failRequest();
+        page.evaluate = async () => "chrome-error://chromewebdata/";
+      };
+      const outcome = await scraper.runSingleLocation(browser, target);
+      assert.deepEqual(waits, [...(pager ? [600] : []), ...(late ? [...Array(20).fill(400), 1000] : []), trigger]);
+      assert.equal(outcome.ok, pager);
+      assert.equal(shouldRetryLocationOutcome(outcome), !pager);
+      if (pager) {
+        assert.deepEqual(outcome.results.map(row => row.totalPrice), [200]);
+        assert.equal(outcome.mmCoverageComplete, true);
+        assert.equal(outcome.rankingCoverageComplete, false);
+      }
+      assert.equal(page.listenerCount("response"), 0);
+      assert.equal(page.listenerCount("requestfailed"), 0);
+    });
+  }
+
+  test(`a failed ${pager ? "next page" : "search"} keeps both pending JSON prices`, async (t) => {
+    const fixture = resultWaits(t, pager);
+    const { scraper, browser, page, failRequest } = fixture;
+    const reads = [Promise.withResolvers(), Promise.withResolvers()];
+    let polls = 0;
+    fixture.onWait = (ms) => {
+      if (ms !== 400) return;
+      if (++polls === 1) {
+        for (const read of reads) page.emit("response", {
+          request: () => ({ isNavigationRequest: () => false }), url: () => "https://rentcars.test/api",
+          headers: () => ({ "content-type": "application/json" }), json: () => read.promise
+        });
+        failRequest();
+        page.evaluate = async () => "chrome-error://chromewebdata/";
+      }
+      if (polls === 2) reads[0].resolve([{ providerName: "A", protectedPrice: 181, transmission: "Automatic" }]);
+      if (polls === 4) reads[1].resolve([{ providerName: "B", protectedPrice: 172, transmission: "Automatic" }]);
+    };
+    const outcome = await scraper.runSingleLocation(browser, target);
+    assert.deepEqual(outcome.results?.map(row => row.totalPrice), pager ? [172, 181, 200] : [172, 181]);
+    assert.equal(polls, 4);
+  });
+}
+
+test("iframe, resource and detached frame failures keep the full waits", async (t) => {
+  const fixture = resultWaits(t);
+  const { scraper, browser, page, failRequest, waits } = fixture;
+  page.evaluate = t.mock.fn(async () => "chrome-error://chromewebdata/");
+  fixture.onWait = () => {
+    if (waits.length !== 1) return;
+    failRequest({ navigation: false });
+    failRequest({ frame: {} });
+    page.emit("requestfailed", { isNavigationRequest: () => true, frame() { throw new Error("detached"); } });
+  };
+  await scraper.runSingleLocation(browser, target);
+  assert.equal(page.evaluate.mock.callCount(), 0);
+  assert.deepEqual(waits, [...Array(20).fill(400), 1000, ...Array(17).fill(300)]);
+});
+
+test("an interrupted navigation without a confirmed error document keeps the full waits", async (t) => {
+  const fixture = resultWaits(t);
+  const { scraper, browser, page, failRequest, waits } = fixture;
+  fixture.onWait = () => { if (waits.length === 1) failRequest(); };
+  page.evaluate = async () => {
+    if (waits.length === 1) throw new Error("Execution context was destroyed");
+    return "https://example.test/?next=chrome-error://chromewebdata/";
+  };
+  await scraper.runSingleLocation(browser, target);
+  assert.deepEqual(waits, [...Array(20).fill(400), 1000, ...Array(17).fill(300)]);
+});
+
+test("a refusal during the error document check still takes priority over a retry", async (t) => {
+  const fixture = resultWaits(t);
+  const { scraper, browser, page, failRequest, emitResponse, waits } = fixture;
+  fixture.onWait = () => failRequest();
+  page.evaluate = async () => {
+    emitResponse(429);
+    return "chrome-error://chromewebdata/";
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.error.accessDenied, true);
+  assert.equal(shouldRetryLocationOutcome(outcome), false);
+  assert.deepEqual(waits, [400]);
+});
 
 for (const [status, loading] of [[403, true], [429, false]]) {
   test(`late HTTP ${status} stops polling ${loading ? "the loading screen" : "for offers"}`, async (t) => {
