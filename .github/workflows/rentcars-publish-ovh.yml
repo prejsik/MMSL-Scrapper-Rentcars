@@ -290,7 +290,7 @@ jobs:
                       const metadata = JSON.parse(fs.readFileSync(process.env.META_PATH, "utf8"));
                       process.exit(String(metadata.run_id || "") === process.env.EXPECTED_RUN_ID ? 0 : 1);
                     '; then
-                    if html_status=$(curl --silent --show-error --max-time 5 \
+                    if html_status=$(curl --silent --show-error --compressed --max-time 5 \
                       --output "$html_path" \
                       --write-out "%{http_code}" \
                       "${profile_url}report.html?run=${OVH_RUN_ID}&check=${attempt}"); then
