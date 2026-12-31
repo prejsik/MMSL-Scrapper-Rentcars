@@ -451,20 +451,42 @@ class RentCarsScraper {
 
     const responseCollector = this.createResponseCollector();
     let lastPageStatus = null;
+    let navigationFailed = false;
+    let pendingResponses = 0;
     const assertPageAccess = () => {
       const denied = accessDeniedError(lastPageStatus);
       if (denied) throw denied;
     };
-    const onResponse = async (response) => {
+    const isMainNavigation = (request) => {
       try {
-        if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
-          lastPageStatus = response.status();
-        }
+        return request.isNavigationRequest() && request.frame() === page.mainFrame();
       } catch {
-        // Playwright can throw when the frame is already gone.
+        return false; // Playwright can throw when the frame is already gone.
       }
-      await this.captureResponseOffers(responseCollector, response, target);
     };
+    const onRequestFailed = (request) => {
+      if (isMainNavigation(request)) navigationFailed = true;
+    };
+    const onResponse = async (response) => {
+      if (isMainNavigation(response.request())) {
+        navigationFailed = false;
+        lastPageStatus = response.status();
+      }
+      pendingResponses++;
+      try {
+        await this.captureResponseOffers(responseCollector, response, target);
+      } finally {
+        pendingResponses--;
+      }
+    };
+    const canStopWaiting = async () => {
+      assertPageAccess();
+      // A failed navigation can be superseded, and earlier JSON reads can still deliver offers.
+      if (!navigationFailed || pendingResponses) return false;
+      const errorPage = await this.isBrowserErrorPage(page, assertPageAccess);
+      return errorPage && navigationFailed && !pendingResponses;
+    };
+    page.on("requestfailed", onRequestFailed);
     page.on("response", onResponse);
 
     try {
@@ -476,17 +498,19 @@ class RentCarsScraper {
       await this.fillSearchForm(page, target);
       await this.submitSearch(page, assertPageAccess);
       assertPageAccess();
-      await this.waitForResults(page, assertPageAccess);
+      await this.waitForResults(page, assertPageAccess, canStopWaiting);
       if (this.prefersAutomaticTransmission()) {
         responseCollector.clear();
         if (await this.applyAutomaticTransmissionFilter(page)) {
           console.log(`FLT ${formatSearchTarget(target)} -> automatic transmission`);
         }
       }
-      await this.waitForCollectorOffers(page, responseCollector, this.collectorWaitTimeoutMs());
+      await this.waitForCollectorOffers(page, responseCollector, this.collectorWaitTimeoutMs(), canStopWaiting);
 
       const pageOffers = await this.collectOffersFromCurrentPage(page, target);
-      const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers, assertPageAccess);
+      const coverage = await this.loadAdditionalResultPages(
+        page, target, responseCollector, pageOffers, assertPageAccess, canStopWaiting
+      );
       assertPageAccess();
       const offers = dedupeOffers([
         ...responseCollector.getOffers(),
@@ -533,6 +557,7 @@ class RentCarsScraper {
       // Covers a refusal of the submitted form, which otherwise looks like a timeout.
       return { ok: false, error: accessDeniedError(lastPageStatus) || error };
     } finally {
+      page.off?.("requestfailed", onRequestFailed);
       page.off?.("response", onResponse);
       if (ownsContext) {
         await context.close?.().catch(() => {});
@@ -1337,7 +1362,13 @@ class RentCarsScraper {
     throw new Error("Could not find the RentCars.pl search button.");
   }
 
-  async waitForResults(page, assertPageAccess) {
+  async isBrowserErrorPage(page, assertPageAccess) {
+    const documentURI = await page.evaluate?.(() => document.documentURI).catch(() => null);
+    assertPageAccess?.();
+    return documentURI === "chrome-error://chromewebdata/";
+  }
+
+  async waitForResults(page, assertPageAccess, canStopWaiting) {
     await page.waitForLoadState("domcontentloaded", { timeout: this.config.timeoutMs }).catch(() => {});
     assertPageAccess?.();
     const speedMode = normalizeSpeedMode(this.config.speedMode);
@@ -1359,6 +1390,7 @@ class RentCarsScraper {
         assertPageAccess?.();
         return;
       }
+      if (await canStopWaiting?.()) return;
       await page.waitForTimeout(pollMs);
     }
 
@@ -1368,13 +1400,14 @@ class RentCarsScraper {
   }
 
   /** Waits for offers from network responses, unless the results are already on the page (the usual case). */
-  async waitForCollectorOffers(page, collector, timeoutMs) {
+  async waitForCollectorOffers(page, collector, timeoutMs, canStopWaiting) {
     const deadline = Date.now() + timeoutMs;
     const pageResult = page.locator(".car-search-result-item").first();
     while (Date.now() < deadline) {
       if (collector.getOffers().length > 0 || await pageResult.isVisible().catch(() => false)) {
         return;
       }
+      if (await canStopWaiting?.()) return;
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
   }
@@ -1400,7 +1433,8 @@ class RentCarsScraper {
     collector,
     previousOfferCount,
     previousResultSignature,
-    timeoutMs
+    timeoutMs,
+    canStopWaiting
   ) {
     const deadline = Date.now() + timeoutMs;
     while (true) {
@@ -1414,6 +1448,7 @@ class RentCarsScraper {
         return true;
       }
 
+      if (await canStopWaiting?.()) return collector.getOffers().length > previousOfferCount;
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) {
         return false;
@@ -1440,7 +1475,7 @@ class RentCarsScraper {
     ]));
   }
 
-  async loadAdditionalResultPages(page, targetInput, collector, accumulatedOffers, assertPageAccess) {
+  async loadAdditionalResultPages(page, targetInput, collector, accumulatedOffers, assertPageAccess, canStopWaiting) {
     const maxAdditionalPages = clampPositiveInteger(this.config.maxAdditionalResultPages, 10, 0, 10);
     const target = makeLocationTarget(targetInput);
     const seenUrls = new Set([page.url()]);
@@ -1459,12 +1494,6 @@ class RentCarsScraper {
         mmCoverageComplete: providers.has("mm cars rental"),
         rankingCoverageComplete: providers.size >= 3
       };
-    };
-
-    const isBrowserErrorPage = async () => {
-      const documentURI = await page.evaluate?.(() => document.documentURI).catch(() => null);
-      assertPageAccess?.();
-      return documentURI === "chrome-error://chromewebdata/";
     };
 
     for (let pageIndex = 0; pageIndex < maxAdditionalPages; pageIndex += 1) {
@@ -1494,7 +1523,7 @@ class RentCarsScraper {
           .catch(() => false);
         assertPageAccess?.();
         await loadStatePromise;
-        if (await isBrowserErrorPage()) return coverage();
+        if (await this.isBrowserErrorPage(page, assertPageAccess)) return coverage();
         loaded = clicked || page.url() !== beforeUrl;
       }
 
@@ -1514,20 +1543,21 @@ class RentCarsScraper {
           })
           .catch(() => page.url() !== beforeUrl);
         assertAccessAllowed(nextResponse);
-        if (await isBrowserErrorPage()) return coverage();
+        if (await this.isBrowserErrorPage(page, assertPageAccess)) return coverage();
       }
 
       if (!loaded) {
         return coverage();
       }
 
-      await this.waitForResults(page, assertPageAccess);
+      await this.waitForResults(page, assertPageAccess, canStopWaiting);
       const hasNewResultEvidence = await this.waitForAdditionalResultEvidence(
         page,
         collector,
         previousCollectorOfferCount,
         previousResultSignature,
-        Math.min(this.collectorWaitTimeoutMs(), 5000)
+        Math.min(this.collectorWaitTimeoutMs(), 5000),
+        canStopWaiting
       );
       accumulatedOffers.push(...await this.collectOffersFromCurrentPage(page, target));
       if (!hasNewResultEvidence) {
