@@ -161,6 +161,46 @@ test("vehicle and model names cannot supply provider identity", () => {
   }
 });
 
+test("non-offers skip location, rating and price parsing", () => {
+  const scraper = new RentCarsScraper({ transmission: "any" });
+  const target = { get location() { assert.fail("unexpected location lookup"); } };
+  const metadata = {
+    providerName: "  ",
+    get rating() { assert.fail("unexpected rating lookup"); },
+    get price() { assert.fail("unexpected price lookup"); }
+  };
+  for (const candidate of [null, 42, true, "text", [], metadata]) {
+    assert.equal(scraper.normalizeOfferCandidate(candidate, target, "network"), null);
+  }
+});
+
+test("payload extraction keeps array siblings before descendants and the first duplicate", () => {
+  const scraper = new RentCarsScraper({ transmission: "any" });
+  const sibling = { supplier: { name: "Provider B", rating: 8 }, totalPrice: 200 };
+  const children = [
+    { ...sibling, providerRating: 5 },
+    { vendorName: "Provider C", totalPrice: 300 }
+  ];
+  const items = [
+    { providerName: "Provider A", totalPrice: 100, children },
+    null, false, 42, "text",
+    [[{ partner: { name: "Provider D" }, totalPrice: 400 }]],
+    sibling,
+    { children, extras: [{ companyName: "Provider E", totalPrice: 500 }] }
+  ];
+  children.push(items);
+
+  const offers = scraper.extractOffersFromUnknownPayload({ items }, baseTarget, "network");
+  assert.deepEqual(offers.map(({ provider, totalPrice, providerRating }) =>
+    [provider, totalPrice, providerRating]), [
+    ["Provider A", 100, null],
+    ["Provider B", 200, 8],
+    ["Provider C", 300, null],
+    ["Provider D", 400, null],
+    ["Provider E", 500, null]
+  ]);
+});
+
 test("payload extraction rejects model-only records and keeps supplier fields", () => {
   const scraper = new RentCarsScraper({ transmission: "any" });
   const offers = scraper.extractOffersFromUnknownPayload({
