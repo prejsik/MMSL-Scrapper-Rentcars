@@ -157,103 +157,110 @@ jobs:
             INPUT_LOCATIONS=""; INPUT_ROLLING_DAYS=""; INPUT_DURATIONS=""
             INPUT_SPEED_MODE=""; INPUT_SORT_ORDERS=""; INPUT_LOCATION_CONCURRENCY=""
           fi
-          catalog_locations="$(node -e "const { defaultLocationCities } = require('./src/rentcars/locations'); process.stdout.write(defaultLocationCities().join(','));")"
-          locations="${INPUT_LOCATIONS:-$catalog_locations}"
-          default_rolling_days="$SCHEDULE_ROLLING_DAYS"
-          if [[ "$RUN_SLOT" == "daytime" ]]; then
-            default_rolling_days="$SCHEDULE_DAYTIME_ROLLING_DAYS"
-          fi
-          rolling_days="${INPUT_ROLLING_DAYS:-$default_rolling_days}"
-          durations="${INPUT_DURATIONS:-$SCHEDULE_DURATIONS}"
-          speed_mode="${INPUT_SPEED_MODE:-$SCHEDULE_SPEED_MODE}"
-          sort_orders="${INPUT_SORT_ORDERS:-$SCHEDULE_SORT_ORDERS}"
-          location_concurrency="${INPUT_LOCATION_CONCURRENCY:-$SCHEDULE_LOCATION_CONCURRENCY}"
 
-          if ! [[ "$rolling_days" =~ ^[0-9]+$ ]] || [[ "$rolling_days" -lt 1 ]]; then
-            echo "::error::rolling_days must be a positive integer. Received: $rolling_days"
-            exit 1
-          fi
-          if ! [[ "$location_concurrency" =~ ^[1-6]$ ]]; then
-            echo "::error::location_concurrency must be an integer from 1 to 6. Received: $location_concurrency"
-            exit 1
-          fi
+          export INPUT_LOCATIONS INPUT_ROLLING_DAYS INPUT_DURATIONS INPUT_SPEED_MODE INPUT_SORT_ORDERS INPUT_LOCATION_CONCURRENCY
+          node <<'NODE'
+          const fs = require("node:fs");
+          const { defaultLocationCities, expectedAirportCount } = require("./src/rentcars/locations");
+          const { primaryRunCycleDate } = require("./src/rentcars/watchdog");
 
-          duration_count=0
-          IFS=',' read -ra duration_parts <<< "$durations"
-          for duration in "${duration_parts[@]}"; do
-            trimmed="${duration//[[:space:]]/}"
-            if ! [[ "$trimmed" =~ ^[0-9]+$ ]] || [[ "$trimmed" -lt 1 ]]; then
-              echo "::error::durations must contain positive integers. Received: $duration"
-              exit 1
-            fi
-            duration_count=$((duration_count + 1))
-          done
+          const env = process.env;
+          const locations = env.INPUT_LOCATIONS || defaultLocationCities().join(",");
+          const defaultRollingDays = env.RUN_SLOT === "daytime"
+            ? env.SCHEDULE_DAYTIME_ROLLING_DAYS
+            : env.SCHEDULE_ROLLING_DAYS;
+          const rollingDays = env.INPUT_ROLLING_DAYS || defaultRollingDays;
+          const durations = env.INPUT_DURATIONS || env.SCHEDULE_DURATIONS;
+          const speedMode = env.INPUT_SPEED_MODE || env.SCHEDULE_SPEED_MODE;
+          const sortOrders = env.INPUT_SORT_ORDERS || env.SCHEDULE_SORT_ORDERS;
+          const locationConcurrency = env.INPUT_LOCATION_CONCURRENCY || env.SCHEDULE_LOCATION_CONCURRENCY;
 
-          rolling_days_number=$((10#$rolling_days))
-          expected_scenario_count=$((rolling_days_number * duration_count))
-          airport_count="$(node -e "const { expectedAirportCount } = require('./src/rentcars/locations'); process.stdout.write(String(expectedAirportCount(process.argv[1].split(','))));" "$locations")"
-          sort_count="$(node -e "process.stdout.write(String(process.argv[1].split(',').map(x => x.trim()).filter(Boolean).length || 1));" "$sort_orders")"
-          expected_check_count=$((expected_scenario_count * airport_count * sort_count))
+          const fail = (message) => {
+            console.log(`::error::${message}`);
+            process.exit(1);
+          };
 
-          first_date="$(node -e '
-            const { primaryRunCycleDate } = require("./src/rentcars/watchdog");
-            const scheduled = Boolean(process.env.RUN_SLOT);
-            const time = scheduled ? Date.parse(process.env.RUN_CREATED_AT) : Date.now();
-            if (!Number.isFinite(time)) throw new Error("Missing original scheduled run creation time.");
-            if (process.env.RUN_SLOT === "night") {
-              process.stdout.write(primaryRunCycleDate(time));
-            } else {
-              const localDate = new Intl.DateTimeFormat("en-CA", {
-                timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit"
-              }).format(new Date(time));
-              const next = new Date(`${localDate}T12:00:00Z`);
-              next.setUTCDate(next.getUTCDate() + 1);
-              process.stdout.write(next.toISOString().slice(0, 10));
+          if (!/^[0-9]+$/.test(rollingDays) || Number.parseInt(rollingDays, 10) < 1) {
+            fail(`rolling_days must be a positive integer. Received: ${rollingDays}`);
+          }
+          if (!/^[1-6]$/.test(locationConcurrency)) {
+            fail(`location_concurrency must be an integer from 1 to 6. Received: ${locationConcurrency}`);
+          }
+
+          const durationParts = durations.split(",");
+          for (const duration of durationParts) {
+            const trimmed = duration.replace(/\s+/g, "");
+            if (!/^[0-9]+$/.test(trimmed) || Number.parseInt(trimmed, 10) < 1) {
+              fail(`durations must contain positive integers. Received: ${duration}`);
             }
-          ')"
-          dates=()
-          for ((day_index=0; day_index<rolling_days_number; day_index++)); do
-            dates+=("$(date -u -d "$first_date +${day_index} days" +%F)")
-          done
+          }
 
-          if [[ "$duration_count" -ge 11 ]]; then
-            chunk_size=3
-          else
-            chunk_size=5
-          fi
-          matrix_json=$(node -e '
-            const size = Number(process.argv[1]);
-            const dates = process.argv.slice(2);
-            const include = [];
-            for (let index = 0; index < dates.length; index += size) {
-              include.push({
-                chunk_id: String(include.length + 1).padStart(3, "0"),
-                start_dates: dates.slice(index, index + size).join(",")
-              });
-            }
-            process.stdout.write(JSON.stringify({ include }));
-          ' "$chunk_size" "${dates[@]}")
-          run_started_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-          start_dates="$(IFS=,; echo "${dates[*]}")"
+          const durationCount = durationParts.length;
+          const rollingDaysNumber = Number.parseInt(rollingDays, 10);
+          const expectedScenarioCount = rollingDaysNumber * durationCount;
+          const airportCount = expectedAirportCount(locations.split(","));
+          const sortCount = sortOrders.split(",").map((x) => x.trim()).filter(Boolean).length || 1;
+          const expectedCheckCount = expectedScenarioCount * airportCount * sortCount;
 
-          echo "locations=$locations" >> "$GITHUB_OUTPUT"
-          echo "rolling_days=$rolling_days" >> "$GITHUB_OUTPUT"
-          echo "start_dates=$start_dates" >> "$GITHUB_OUTPUT"
-          echo "durations=$durations" >> "$GITHUB_OUTPUT"
-          echo "speed_mode=$speed_mode" >> "$GITHUB_OUTPUT"
-          echo "sort_orders=$sort_orders" >> "$GITHUB_OUTPUT"
-          echo "location_concurrency=$location_concurrency" >> "$GITHUB_OUTPUT"
-          echo "expected_scenario_count=$expected_scenario_count" >> "$GITHUB_OUTPUT"
-          echo "expected_check_count=$expected_check_count" >> "$GITHUB_OUTPUT"
-          echo "run_started_at=$run_started_at" >> "$GITHUB_OUTPUT"
-          echo "matrix=$matrix_json" >> "$GITHUB_OUTPUT"
+          const scheduled = Boolean(env.RUN_SLOT);
+          const time = scheduled ? Date.parse(env.RUN_CREATED_AT) : Date.now();
+          if (!Number.isFinite(time)) {
+            throw new Error("Missing original scheduled run creation time.");
+          }
+          let firstDate;
+          if (env.RUN_SLOT === "night") {
+            firstDate = primaryRunCycleDate(time);
+          } else {
+            const localDate = new Intl.DateTimeFormat("en-CA", {
+              timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit"
+            }).format(new Date(time));
+            const next = new Date(`${localDate}T12:00:00Z`);
+            next.setUTCDate(next.getUTCDate() + 1);
+            firstDate = next.toISOString().slice(0, 10);
+          }
 
-          echo "Locations: $locations"
-          echo "Rolling days: $rolling_days"
-          echo "Durations: $durations"
-          echo "Expected scenarios: $expected_scenario_count"
-          echo "Expected airport checks: $expected_check_count"
-          echo "Dates per chunk: $chunk_size"
+          const dates = [];
+          const baseDate = new Date(`${firstDate}T12:00:00Z`);
+          for (let dayIndex = 0; dayIndex < rollingDaysNumber; dayIndex += 1) {
+            const current = new Date(baseDate.getTime());
+            current.setUTCDate(current.getUTCDate() + dayIndex);
+            dates.push(current.toISOString().slice(0, 10));
+          }
+
+          const chunkSize = durationCount >= 11 ? 3 : 5;
+          const include = [];
+          for (let index = 0; index < dates.length; index += chunkSize) {
+            include.push({
+              chunk_id: String(include.length + 1).padStart(3, "0"),
+              start_dates: dates.slice(index, index + chunkSize).join(",")
+            });
+          }
+          const runStartedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+          const startDates = dates.join(",");
+          const matrixJson = JSON.stringify({ include });
+
+          fs.appendFileSync(env.GITHUB_OUTPUT, [
+            `locations=${locations}`,
+            `rolling_days=${rollingDays}`,
+            `start_dates=${startDates}`,
+            `durations=${durations}`,
+            `speed_mode=${speedMode}`,
+            `sort_orders=${sortOrders}`,
+            `location_concurrency=${locationConcurrency}`,
+            `expected_scenario_count=${expectedScenarioCount}`,
+            `expected_check_count=${expectedCheckCount}`,
+            `run_started_at=${runStartedAt}`,
+            `matrix=${matrixJson}`,
+            ""
+          ].join("\n"));
+
+          console.log(`Locations: ${locations}`);
+          console.log(`Rolling days: ${rollingDays}`);
+          console.log(`Durations: ${durations}`);
+          console.log(`Expected scenarios: ${expectedScenarioCount}`);
+          console.log(`Expected airport checks: ${expectedCheckCount}`);
+          console.log(`Dates per chunk: ${chunkSize}`);
+          NODE
 
   scrape:
     name: Scrape chunk ${{ matrix.chunk_id }}
