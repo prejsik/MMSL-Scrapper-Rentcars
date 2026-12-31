@@ -94,6 +94,7 @@ const BLOCKED_URL_PATTERNS = [
   ...["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "ttf", "otf", "mp4", "webm", "mp3"]
     .flatMap((extension) => [`*.${extension}`, `*.${extension}?*`])
 ];
+const BLOCKED_CDP_PAGES = new WeakSet();
 
 function isEmptyResultOutcome(outcome) {
   return /No offers could be extracted/i.test(outcome?.error?.message || "");
@@ -128,6 +129,13 @@ class RentCarsScraper {
     let accessDenied = false;
     let sharedContext = sharedResources.context || null;
     let ownsContext = false;
+    let sharedPage = null;
+    const closeSharedPage = async () => {
+      if (!sharedPage) return;
+      const pageToClose = sharedPage;
+      sharedPage = null;
+      await pageToClose.close?.().catch(() => {});
+    };
 
     try {
       const requestedLocations = Array.isArray(this.config.locations) ? [...this.config.locations] : [];
@@ -193,10 +201,28 @@ class RentCarsScraper {
               return;
             }
             checksStarted += 1;
+            const useSharedPage = concurrency === 1 && sharedContext && typeof sharedContext.newPage === "function";
+            let pageForCheck = null;
+            if (useSharedPage) {
+              if (!sharedPage || sharedPage.isClosed?.()) {
+                sharedPage = await sharedContext.newPage();
+                sharedPage.setDefaultTimeout?.(this.config.timeoutMs);
+                sharedPage.setDefaultNavigationTimeout?.(this.config.timeoutMs);
+              }
+              pageForCheck = sharedPage;
+            }
             const outcome = {
-              ...await this.runSingleLocation(browser, target, concurrency === 1 ? sharedContext : null),
+              ...await this.runSingleLocation(
+                browser,
+                target,
+                concurrency === 1 ? sharedContext : null,
+                pageForCheck
+              ),
               attemptCount: attemptNumber
             };
+            if (useSharedPage && (!outcome.ok || sharedPage?.isClosed?.())) {
+              await closeSharedPage();
+            }
             outcomes[targetIndex] = outcome;
             if (outcome?.error?.accessDenied) {
               accessDeniedSeen = true;
@@ -253,6 +279,7 @@ class RentCarsScraper {
         console.log(`ERR ${targetLabel} -> ${outcome.error.message}`);
       }
     } finally {
+      await closeSharedPage();
       if (ownsContext && sharedContext) {
         await sharedContext.close?.().catch(() => {});
       }
@@ -407,14 +434,17 @@ class RentCarsScraper {
     }
   }
 
-  async runSingleLocation(browser, targetInput, sharedContext = null) {
+  async runSingleLocation(browser, targetInput, sharedContext = null, sharedPage = null) {
     const target = makeLocationTarget(targetInput);
     const ownsContext = !sharedContext;
     const context = sharedContext || await this.createBrowserContext(browser);
 
-    const page = await context.newPage();
-    page.setDefaultTimeout(this.config.timeoutMs);
-    page.setDefaultNavigationTimeout(this.config.timeoutMs);
+    const ownsPage = !sharedPage;
+    const page = sharedPage || await context.newPage();
+    if (ownsPage) {
+      page.setDefaultTimeout(this.config.timeoutMs);
+      page.setDefaultNavigationTimeout(this.config.timeoutMs);
+    }
 
     const responseCollector = this.createResponseCollector();
     let lastPageStatus = null;
@@ -422,7 +452,7 @@ class RentCarsScraper {
       const denied = accessDeniedError(lastPageStatus);
       if (denied) throw denied;
     };
-    page.on("response", async (response) => {
+    const onResponse = async (response) => {
       try {
         if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
           lastPageStatus = response.status();
@@ -431,7 +461,8 @@ class RentCarsScraper {
         // Playwright can throw when the frame is already gone.
       }
       await this.captureResponseOffers(responseCollector, response, target);
-    });
+    };
+    page.on("response", onResponse);
 
     try {
       await this.blockUnneededRequests(context, page);
@@ -499,9 +530,10 @@ class RentCarsScraper {
       // Covers a refusal of the submitted form, which otherwise looks like a timeout.
       return { ok: false, error: accessDeniedError(lastPageStatus) || error };
     } finally {
+      page.off?.("response", onResponse);
       if (ownsContext) {
         await context.close?.().catch(() => {});
-      } else {
+      } else if (ownsPage) {
         await page.close?.().catch(() => {});
       }
     }
@@ -523,12 +555,13 @@ class RentCarsScraper {
   }
 
   async blockUnneededRequests(context, page) {
-    if (!this.isFastMode() || typeof context.newCDPSession !== "function") {
+    if (!this.isFastMode() || typeof context.newCDPSession !== "function" || BLOCKED_CDP_PAGES.has(page)) {
       return;
     }
     const session = await context.newCDPSession(page);
     await session.send("Network.enable");
     await session.send("Network.setBlockedURLs", { urls: BLOCKED_URL_PATTERNS });
+    BLOCKED_CDP_PAGES.add(page);
   }
 
   createResponseCollector() {
