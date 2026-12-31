@@ -171,6 +171,8 @@ class RentCarsScraper {
         sharedContext = await this.createBrowserContext(browser);
         ownsContext = true;
       }
+      // A single retry probe in a parallel run must not leave a page for multiple workers.
+      const useSharedPage = boundedWorkers === 1 && sharedContext && typeof sharedContext.newPage === "function";
       const requestDelayMs = Math.max(0, Number.parseInt(this.config.requestDelayMs, 10) || 0);
       let checksStarted = 0;
       let accessDeniedSeen = Boolean(locationDenial);
@@ -194,6 +196,15 @@ class RentCarsScraper {
 
             const targetIndex = indexes[listIndex];
             const target = searchTargets[targetIndex];
+            // Stop the previous document and its workers before the pause, including retries.
+            // With no next check, finally closes the page directly.
+            if (sharedPage) {
+              try {
+                await sharedPage.goto("about:blank", { waitUntil: "commit", timeout: 1000 });
+              } catch {
+                await closeSharedPage();
+              }
+            }
             if (attemptNumber > 1) {
               console.log(`RETRY ${attemptNumber - 1}/2 ${formatSearchTarget(target)} -> ${outcomes[targetIndex]?.error?.message || "failed"}`);
               await delay(1000 * attemptNumber + Math.floor(Math.random() * 500));
@@ -204,7 +215,6 @@ class RentCarsScraper {
               return;
             }
             checksStarted += 1;
-            const useSharedPage = concurrency === 1 && sharedContext && typeof sharedContext.newPage === "function";
             let pageForCheck = null;
             if (useSharedPage) {
               if (!sharedPage || sharedPage.isClosed?.()) {
