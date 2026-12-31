@@ -68,6 +68,75 @@ test("search still rejects invalid pickup and actually missing controls", async 
   assert.equal(missing.clicks(), 0);
 });
 
+test("fast search keeps both initialization waits and skips only an uneventful final check", async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const scraper = new RentCarsScraper({
+    baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 5000,
+    pickupDate: "2027-01-03", dropoffDate: "2027-01-05", pickupTime: "10:00", dropoffTime: "10:00"
+  });
+  const waits = [];
+  const wait = page.waitForTimeout.bind(page);
+  page.waitForTimeout = ms => { waits.push(ms); return wait(ms); };
+  await page.setContent(`
+    <form id="form-cars-search">
+      <select id="pickup-location_place"><option value="2">Test</option></select>
+      <select id="return-location_place"><option value="2">Test</option></select>
+      <input id="pickup-date"><input id="return-date">
+      <select id="time_range-time_start"><option>10:00</option></select>
+      <select id="time_range-time_end"><option>10:00</option></select>
+      <button id="elementsubmit">Szukaj</button>
+    </form>
+    <script>
+      const form = document.querySelector("form");
+      setTimeout(() => form.reset(), 300);
+      form.onsubmit = event => {
+        event.preventDefault();
+        document.body.insertAdjacentHTML("beforeend", '<div class="car-search-result-item">OK</div>');
+        window.submitted = document.querySelector("#pickup-date").value;
+      };
+    </script>`);
+  await scraper.dismissObstructiveOverlays(page);
+  await scraper.fillSearchForm(page, { location: "Test", value: "2" });
+  await scraper.submitSearch(page);
+  assert.equal(await page.evaluate(() => window.submitted), scraper.config.pickupDate);
+  assert.deepEqual(waits, [200, 200, 300]);
+
+  async function expectFinalWait(setup) {
+    await page.evaluate(setup);
+    waits.length = 0;
+    await scraper.dismissObstructiveOverlays(page, { beforeSubmit: true });
+    assert.deepEqual(waits, [200]);
+  }
+  // A popup can appear after filling, even when both earlier checks found nothing.
+  await expectFinalWait(() => document.body.insertAdjacentHTML("beforeend",
+    '<div id="popupsmart-container-late" style="position:fixed;inset:0"></div>'));
+  assert.equal(await page.locator("#popupsmart-container-late").count(), 0);
+  await expectFinalWait(() => {
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+  });
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+  await expectFinalWait(() => { document.body.style.overflow = "hidden"; });
+  assert.equal(await page.evaluate(() => document.body.style.overflow), "");
+  await expectFinalWait(() => {
+    document.body.insertAdjacentHTML("beforeend", '<button class="close" onclick="window.closedPopup = true">X</button>');
+  });
+  assert.equal(await page.evaluate(() => window.closedPopup), true);
+  await page.evaluate(() => document.querySelector(".close").remove());
+  await expectFinalWait(() => {
+    Object.defineProperty(document, "readyState", { configurable: true, value: "interactive" });
+  });
+  await page.evaluate(() => { delete document.readyState; });
+  await expectFinalWait(() => { document.querySelector("#elementsubmit").disabled = true; });
+  await expectFinalWait(() => {
+    document.querySelector("#elementsubmit").disabled = false;
+    document.querySelector("#pickup-date").value = "";
+  });
+});
+
 for (const outcome of ["success", "failure"]) {
   test(`session cancels the browser close timer on ${outcome}`, async (t) => {
     const close = t.mock.fn(async () => {

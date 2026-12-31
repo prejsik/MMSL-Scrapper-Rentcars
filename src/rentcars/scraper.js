@@ -1220,7 +1220,7 @@ class RentCarsScraper {
 
   async submitSearch(page, assertPageAccess) {
     await this.acceptCookies(page);
-    await this.dismissObstructiveOverlays(page);
+    await this.dismissObstructiveOverlays(page, { beforeSubmit: true });
 
     const buttons = [
       page.locator("#elementsubmit").first(),
@@ -2063,9 +2063,28 @@ class RentCarsScraper {
     }
   }
 
-  async dismissObstructiveOverlays(page) {
-    await page.keyboard.press("Escape").catch(() => {});
-    await page.evaluate(() => {
+  async dismissObstructiveOverlays(page, { beforeSubmit = false } = {}) {
+    // Both earlier waits protect against late form initialization overwriting our values.
+    // Watch from before Escape, which can close a popup before the selectors see it.
+    const check = beforeSubmit && normalizeSpeedMode(this.config.speedMode) === "fast"
+      ? await page.evaluateHandle(() => {
+        let unchanged = document.readyState === "complete" && !document.querySelector("dialog[open], :popover-open");
+        const observer = new MutationObserver(() => { unchanged = false; });
+        observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+        return () => {
+          observer.disconnect();
+          const form = document.querySelector("#form-cars-search");
+          const button = form?.querySelector("#elementsubmit:enabled");
+          return unchanged && button?.checkVisibility({ visibilityProperty: true })
+            && !button.closest("[aria-busy=true], [aria-disabled=true]")
+            && ["#pickup-location_place", "#return-location_place", "#pickup-date", "#return-date",
+              "#time_range-time_start", "#time_range-time_end"].every(id => form.querySelector(id)?.value);
+        };
+      }).catch(() => null)
+      : null;
+    const escaped = await page.keyboard.press("Escape").then(() => true, () => false);
+    const clicked = await page.evaluate(() => {
+      let clicked = false;
       const clickSelectors = [
         ".rc-simple-react-modal__close",
         "[aria-label*='close' i]",
@@ -2077,6 +2096,7 @@ class RentCarsScraper {
       for (const selector of clickSelectors) {
         for (const element of Array.from(document.querySelectorAll(selector))) {
           if (element instanceof HTMLElement && element.offsetParent !== null) {
+            clicked = true;
             element.click();
           }
         }
@@ -2105,8 +2125,13 @@ class RentCarsScraper {
 
       document.body.style.overflow = "";
       document.documentElement.style.overflow = "";
-    }).catch(() => {});
-    await page.waitForTimeout(200);
+      return clicked;
+    }).catch(() => true);
+    const ready = check && await check.evaluate(isReady => isReady()).catch(() => false);
+    await check?.dispose().catch(() => {});
+    if (!ready || !escaped || clicked) {
+      await page.waitForTimeout(200);
+    }
   }
 }
 
