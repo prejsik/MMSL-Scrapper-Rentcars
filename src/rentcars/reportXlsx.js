@@ -2,8 +2,11 @@
 
 const fs = require("fs");
 const path = require("path");
-const ExcelJS = require("exceljs");
 const { indexReportScenario } = require("./utils");
+
+function loadExcelJs() {
+  return require("exceljs");
+}
 
 const MM_PROVIDER = "mm cars rental";
 const NEAR_NEXT_THRESHOLD_PLN = 10;
@@ -364,6 +367,7 @@ function freezeStyle(style) {
 // ExcelJS caches styles by object identity. Share only finished styles, after
 // per-cell formats and highlights, and keep empty cells without a bottom border.
 function styleDataRows(sheet) {
+  const ExcelJS = loadExcelJs();
   const rowStyle = freezeStyle({
     font: { name: "Aptos", size: 10, color: { argb: COLORS.text } },
     alignment: { vertical: "top" }
@@ -461,6 +465,7 @@ function applySemanticHighlights(workbook) {
 }
 
 function buildWorkbook(payload) {
+  const ExcelJS = loadExcelJs();
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "RentCars tool";
   workbook.created = new Date();

@@ -1,6 +1,5 @@
 const fs = require("fs");
 const path = require("path");
-const { chromium } = require("playwright");
 const {
   ensureDir,
   formatMoney,
@@ -111,6 +110,10 @@ async function closeBrowserWithTimeout(browser, timeoutMs = 5000) {
   }
 }
 
+function loadChromium() {
+  return require("playwright").chromium;
+}
+
 class RentCarsScraper {
   constructor(config) {
     this.config = config;
@@ -119,7 +122,7 @@ class RentCarsScraper {
   async run(sharedResources = {}) {
     ensureDir(this.config.artifactsDir);
     const ownsBrowser = !sharedResources.browser;
-    const browser = sharedResources.browser || await chromium.launch(this.resolveLaunchOptions());
+    const browser = sharedResources.browser || await loadChromium().launch(this.resolveLaunchOptions());
 
     const results = [];
     const failures = [];
@@ -302,7 +305,7 @@ class RentCarsScraper {
   }
 
   async launchSharedSession() {
-    const browser = await chromium.launch(this.resolveLaunchOptions());
+    const browser = await loadChromium().launch(this.resolveLaunchOptions());
     const workerCount = clampPositiveInteger(this.config.locationConcurrency, 1, 1, 6);
     const context = workerCount === 1 ? await this.createBrowserContext(browser) : null;
     return {
