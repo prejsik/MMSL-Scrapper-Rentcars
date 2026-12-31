@@ -86,6 +86,92 @@ test("location IDs skip label searches and missing IDs keep the city fallback or
   }
 });
 
+test("a vanished control never triggers another href lookup or implies exhaustion", async (t) => {
+  const scraper = new RentCarsScraper({ maxAdditionalResultPages: 1 });
+  const page = resultPage();
+  const control = {
+    count: async () => 1,
+    isVisible: async () => true,
+    evaluate: async () => { throw new Error("control disappeared"); },
+    getAttribute: t.mock.fn(async () => null),
+    click: t.mock.fn(async () => { throw new Error("still gone"); })
+  };
+  page.locator = page.getByRole = () => ({
+    first: () => control,
+    filter() { return this; },
+    evaluateAll: async () => []
+  });
+  const coverage = await scraper.loadAdditionalResultPages(page, target, scraper.createResponseCollector(), []);
+  assert.deepEqual(coverage, { mmCoverageComplete: false, rankingCoverageComplete: false });
+  assert.equal(control.getAttribute.mock.callCount(), 0);
+  assert.equal(control.click.mock.callCount(), 1);
+});
+
+test("load-more checks keep priority, ignore disabled controls and only retain usable URLs", async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const scraper = new RentCarsScraper({});
+  const fallback = '<button>Show more</button><a aria-label="Pokaż więcej" href="/fallback">+</a>';
+  for (const [markup, expected] of [
+    ['<a href=" /next?page=2 ">+</a>', "/next?page=2"],
+    ['<button disabled>+</button>', "/fallback"],
+    ['<a href="/off" aria-disabled="true">+</a>', "/fallback"],
+    ['<a href="/off" class="is-DISABLED">+</a>', "/fallback"],
+    ['<a href="/hidden" hidden>+</a>', "/fallback"],
+    ['<button>+</button>', ""],
+    ['<a href=" JavaScript:void(0)">+</a>', ""],
+    ['<a href="#more">+</a>', ""]
+  ]) {
+    await page.setContent(`${fallback}<div class="load-more">${markup}</div>`);
+    const control = await scraper.findLoadMoreControl(page);
+    assert.equal(control.href, expected, markup);
+  }
+  await page.setContent("<button disabled>Show more</button>");
+  assert.equal(await scraper.findLoadMoreControl(page), null);
+});
+
+test("a replacement link appearing a second later still yields its URL and verified prices", async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const scraper = new RentCarsScraper({ transmission: "any", maxAdditionalResultPages: 1, timeoutMs: 5000 });
+  await page.setContent(`<div class="load-more"><a href="/old">+</a></div>
+    <template><div class="car-search-result-item">
+      <div class="company-logo"><img title="Supplier"></div><div>Automatic</div>
+      <div class="without-protection"><b class="total-price">150 PLN</b></div>
+      <div class="with-protection"><b class="total-price">240 PLN</b></div>
+    </div></template>`);
+  const link = page.locator(".load-more a[href]").first();
+  t.mock.method(page, "locator", () => ({ first: () => link }), { times: 1 });
+  t.mock.method(link, "isVisible", async () => {
+    await page.evaluate(() => {
+      const container = document.querySelector(".load-more");
+      container.replaceChildren();
+      setTimeout(() => {
+        const next = document.createElement("a");
+        next.href = "/next";
+        next.textContent = "+";
+        next.onclick = (event) => {
+          event.preventDefault();
+          container.replaceWith(document.querySelector("template").content);
+        };
+        container.append(next);
+      }, 1000);
+    });
+    return true;
+  });
+  const find = t.mock.method(scraper, "findLoadMoreControl");
+  const offers = [];
+  const coverage = await scraper.loadAdditionalResultPages(page, target, scraper.createResponseCollector(), offers);
+  assert.equal((await find.mock.calls[0].result).href, "/next");
+  assert.equal(coverage.rankingCoverageComplete, true);
+  const row = offers.find((item) => item.provider === "Supplier");
+  assert.deepEqual([row.basePrice, row.protectedPrice, row.totalPrice, row.priceVerified], [150, 240, 240, true]);
+});
+
 test("default search reads past repeated MM cars until three automatic providers are found", async () => {
   const scraper = new RentCarsScraper(loadConfig([
     "--config", path.join(__dirname, "../rentcars.config.example.json")
