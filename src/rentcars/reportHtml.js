@@ -156,6 +156,9 @@ function offerViewSpan(mode, content, className = "") {
 }
 
 function buildDualCell(automaticContent, allContent, automaticClass = "", allClass = "") {
+  if (automaticContent === allContent && automaticClass === allClass) {
+    return `<td class="view-cell">${offerViewSpan("both", allContent, allClass)}</td>`;
+  }
   return `<td class="view-cell">${offerViewSpan("automatic", automaticContent, automaticClass)}${offerViewSpan("all", allContent, allClass)}</td>`;
 }
 

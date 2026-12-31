@@ -114,6 +114,19 @@ test("HTML distinguishes unknown MM from confirmed absence and filters them sepa
   assert.match(html, /niepotwierdzona obecno\u015b\u0107 MM: 1/);
 });
 
+test("HTML shares a transmission cell only when both text and highlighting match", () => {
+  const input = scenario([["MM Cars Rental", 100], ["Manual", 105], ["Automatic", 130]]);
+  input.results[1].transmission = "manual";
+  const html = buildHtmlReport(payload([input]));
+
+  // The runner-up changes, so the same MM price gets a different highlight.
+  assert.match(html, /offer-view-automatic">Automatic<\/span>/);
+  assert.match(html, /offer-view-all">Manual<\/span>/);
+  assert.match(html, /offer-view-automatic mm mm-top1-gap-30">100\.00 PLN\/day<\/span>/);
+  assert.match(html, /offer-view-all mm">100\.00 PLN\/day<\/span>/);
+  assert.match(html, /<td class="view-cell"><span class="offer-view offer-view-both rank-cell">Top 1<\/span><\/td>/);
+});
+
 test("HTML reserves space only for visible rows on small screens and renders print normally", async (t) => {
   if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
   const browser = await chromium.launch();
@@ -246,7 +259,7 @@ test("Excel and HTML preserve the same source order for equal-price providers", 
     assert.equal(detail.mm_rank, expectedRank);
     assert.equal(detail.top1_provider, prices[0][0]);
     const html = buildHtmlReport(data);
-    assert.match(html, new RegExp(`offer-view-all rank-cell">Top ${expectedRank}<`));
+    assert.match(html, new RegExp(`offer-view-both rank-cell">Top ${expectedRank}<`));
     assert.equal(sheetRow(buildWorkbook(data), "Details")["Mm Rank"], expectedRank);
   }
 });

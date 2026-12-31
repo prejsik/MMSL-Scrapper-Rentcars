@@ -494,7 +494,7 @@ runTest("buildHtmlReport renders RentCars title and top offer columns", () => {
   assert.match(html, /99\.50 PLN\/day/);
   assert.match(html, /Warszawa, Centrum/);
   assert.match(html, /MM Cars Rental \(4\.5\)/);
-  assert.match(html, /offer-view-(?:automatic|all) mm/);
+  assert.match(html, /offer-view-(?:automatic|all|both) mm/);
   assert.match(html, /\.mm-close \{\s+background: var\(--red-bg\);/);
   assert.match(html, /\.mm-top1-gap \{\s+background: var\(--blue-bg\);/);
   assert.match(html, /Top1: \+10 PLN\/d/);
@@ -582,8 +582,8 @@ runTest("buildHtmlReport marks MM Cars Rental top1 when top2 is more than 10 PLN
     ]
   });
 
-  assert.match(html, /offer-view-all mm mm-top1-gap">MM Cars Rental \(4\.5\)/);
-  assert.match(html, /offer-view-all mm mm-top1-gap">99\.00 PLN\/day/);
+  assert.match(html, /offer-view-both mm mm-top1-gap">MM Cars Rental \(4\.5\)/);
+  assert.match(html, /offer-view-both mm mm-top1-gap">99\.00 PLN\/day/);
 });
 
 runTest("buildHtmlReport does not mark MM Cars Rental top1 at exactly 10 PLN per day ahead", () => {
@@ -622,7 +622,7 @@ runTest("buildHtmlReport does not mark MM Cars Rental top1 at exactly 10 PLN per
     ]
   });
 
-  assert.doesNotMatch(html, /offer-view-(?:automatic|all) mm mm-top1-gap/);
+  assert.doesNotMatch(html, /offer-view-(?:automatic|all|both) mm mm-top1-gap/);
 });
 
 runTest("buildHtmlReport uses the DiscoverCars 30 PLN top1 tier", () => {
@@ -646,7 +646,7 @@ runTest("buildHtmlReport uses the DiscoverCars 30 PLN top1 tier", () => {
   });
 
   assert.match(html, /data-mm-state-all="top1-gap-30"/);
-  assert.match(html, /offer-view-all mm mm-top1-gap-30/);
+  assert.match(html, /offer-view-both mm mm-top1-gap-30/);
 });
 
 runTest("buildRootPayload and HTML report mark partial scheduled snapshots", () => {
