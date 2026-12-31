@@ -1243,6 +1243,13 @@ class RentCarsScraper {
             throw new Error("Pick-up location was not accepted by RentCars.pl.");
           }
           if (await this.looksLikeSearchPage(page)) return;
+          // A navigation can temporarily destroy the execution context. Only Chromium's
+          // own error document confirms that the main page failed to load.
+          const documentURI = await page.evaluate?.(() => document.documentURI).catch(() => null);
+          if (documentURI === "chrome-error://chromewebdata/") {
+            assertPageAccess?.();
+            throw new Error("Search navigation failed: Chromium displayed an error page.");
+          }
           await page.waitForTimeout(250);
         } while (Date.now() < resultDeadline);
         throw new Error("Search submission timed out waiting for RentCars.pl results.");
