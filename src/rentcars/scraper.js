@@ -690,14 +690,14 @@ class RentCarsScraper {
           const exactValue = wantedValue
             ? options.find((option) => option.value === wantedValue)
             : null;
-          const exactLabel = options.find((option) => normalize(option.textContent) === wanted);
-          const exactCity = options.find((option) => normalize(option.textContent) === `${wanted}, centrum`);
-          const startsWithCity = options.find((option) =>
-            normalize(option.textContent).startsWith(`${wanted},`) && !/lotnisko/i.test(option.textContent || "")
-          );
-          const anyCity = options.find((option) => normalize(option.textContent).startsWith(`${wanted},`));
-          const containsCity = options.find((option) => normalize(option.textContent).includes(wanted));
-          const option = exactValue || exactLabel || exactCity || startsWithCity || anyCity || containsCity;
+          const option = exactValue
+            || options.find((option) => normalize(option.textContent) === wanted)
+            || options.find((option) => normalize(option.textContent) === `${wanted}, centrum`)
+            || options.find((option) =>
+              normalize(option.textContent).startsWith(`${wanted},`) && !/lotnisko/i.test(option.textContent || "")
+            )
+            || options.find((option) => normalize(option.textContent).startsWith(`${wanted},`))
+            || options.find((option) => normalize(option.textContent).includes(wanted));
 
           if (!option) {
             return null;
