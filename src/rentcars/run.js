@@ -184,10 +184,10 @@ function rankOffersByProvider(rows) {
   );
 }
 
-function groupTopOffersByLocation(results, sortOrders) {
+function groupTopOffersByLocation(sortedResults, sortOrders) {
   const grouped = new Map();
 
-  for (const result of results) {
+  for (const result of sortedResults) {
     const key = normalizeWhitespace(result.pickup_location || result.location).toLowerCase();
     if (!grouped.has(key)) {
       grouped.set(key, []);
@@ -196,17 +196,27 @@ function groupTopOffersByLocation(results, sortOrders) {
   }
 
   const top3ByLocation = {};
+  const cheapestByLocation = {};
+  const top3PlusMmByLocation = {};
   for (const [key, rows] of [...grouped.entries()].sort((left, right) => left[0].localeCompare(right[0]))) {
-    const location = rows[0]?.pickup_location || rows[0]?.location || key;
+    const cheapest = rows[0];
+    const location = cheapest.pickup_location || cheapest.location || key;
     top3ByLocation[location] = {};
     for (const sortOrder of sortOrders) {
       top3ByLocation[location][sortOrder] = rankOffersByProvider(
         rows.filter((row) => (row.sort_order || "suggested") === sortOrder)
       ).slice(0, 3);
     }
+    // Keep the same own keys as Object.keys(top3ByLocation), even for "__proto__".
+    if (!Object.hasOwn(top3ByLocation, location)) continue;
+    cheapestByLocation[location] = cheapest;
+    top3PlusMmByLocation[location] = {
+      top_3_by_sort: top3ByLocation[location],
+      mm_cars_rental: null
+    };
   }
 
-  return top3ByLocation;
+  return { top3ByLocation, cheapestByLocation, top3PlusMmByLocation };
 }
 
 function buildScenarioPayload({
@@ -233,20 +243,8 @@ function buildScenarioPayload({
   const sortOrders = Array.isArray(config.sortOrders) && config.sortOrders.length
     ? config.sortOrders
     : ["price_insurance"];
-  const top3ByLocation = groupTopOffersByLocation(mappedResults, sortOrders);
-  const cheapestByLocation = {};
-  const top3PlusMmByLocation = {};
-
-  for (const location of Object.keys(top3ByLocation)) {
-    const locationRows = mappedResults
-      .filter((row) => normalizeWhitespace(row.pickup_location || row.location).toLowerCase() === normalizeWhitespace(location).toLowerCase())
-      .sort((left, right) => Number(left.total_price) - Number(right.total_price));
-    cheapestByLocation[location] = locationRows[0] || null;
-    top3PlusMmByLocation[location] = {
-      top_3_by_sort: top3ByLocation[location] || {},
-      mm_cars_rental: null
-    };
-  }
+  const { top3ByLocation, cheapestByLocation, top3PlusMmByLocation } =
+    groupTopOffersByLocation(mappedResults, sortOrders);
 
   const normalizedExpectedTargets = expectedTargets.map((target) => {
     const normalized = {
