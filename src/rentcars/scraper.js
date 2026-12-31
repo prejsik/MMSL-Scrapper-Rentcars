@@ -131,7 +131,15 @@ class RentCarsScraper {
 
     try {
       const requestedLocations = Array.isArray(this.config.locations) ? [...this.config.locations] : [];
-      const locationTargets = await this.resolveLocationSearchTargets(browser, requestedLocations, sharedContext);
+      let locationTargets;
+      let locationDenial = null;
+      try {
+        locationTargets = await this.resolveLocationSearchTargets(browser, requestedLocations, sharedContext);
+      } catch (error) {
+        if (!error?.accessDenied) throw error;
+        locationDenial = error;
+        locationTargets = makeAirportOnlyFallbackTargets(requestedLocations);
+      }
       const sortOrders = normalizeSortOrders(this.config.sortOrders);
       searchTargets = [];
       for (const locationTarget of locationTargets) {
@@ -148,14 +156,18 @@ class RentCarsScraper {
 
       const workerCount = clampPositiveInteger(this.config.locationConcurrency, 1, 1, 6);
       const boundedWorkers = Math.max(1, Math.min(workerCount, searchTargets.length || 1));
-      if (!sharedContext && boundedWorkers === 1 && typeof browser?.newContext === "function") {
+      if (!locationDenial && !sharedContext && boundedWorkers === 1 && typeof browser?.newContext === "function") {
         sharedContext = await this.createBrowserContext(browser);
         ownsContext = true;
       }
       const requestDelayMs = Math.max(0, Number.parseInt(this.config.requestDelayMs, 10) || 0);
       let checksStarted = 0;
-      let accessDeniedSeen = false;
+      let accessDeniedSeen = Boolean(locationDenial);
       outcomes = new Array(searchTargets.length).fill(null);
+      // Report the refusal against the first fallback check without requesting it again.
+      if (locationDenial && searchTargets.length) {
+        outcomes[0] = { ok: false, error: locationDenial, attemptCount: 1 };
+      }
       const runTargetIndexes = async (indexes, concurrency, attemptNumber) => {
         let nextIndex = 0;
         const workers = Array.from({ length: Math.max(1, Math.min(concurrency, indexes.length || 1)) }, async () => {
@@ -345,7 +357,15 @@ class RentCarsScraper {
     page.setDefaultNavigationTimeout(this.config.timeoutMs);
 
     try {
-      await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+      const response = await page.goto(this.config.baseUrl, { waitUntil: "domcontentloaded" });
+      const denied = accessDeniedError(response?.status());
+      if (denied) {
+        if (fallbackTargets.length) {
+          const sortOrder = normalizeSortOrders(this.config.sortOrders)[0];
+          await this.captureFailureArtifacts(page, { ...fallbackTargets[0], sortOrder }).catch(() => {});
+        }
+        throw denied;
+      }
       await this.acceptCookies(page);
       await page.waitForSelector("#pickup-location_place", { timeout: this.config.timeoutMs }).catch(() => {});
 
