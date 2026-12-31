@@ -280,6 +280,7 @@ test("cli reuses one shared browser session across scenarios and always closes i
   t.mock.method(console, "error", () => {});
   const previousExitCode = process.exitCode;
   t.after(() => { process.exitCode = previousExitCode; });
+  process.exitCode = 0;
 
   const sessions = [];
   const receivedSessions = [];
@@ -324,6 +325,7 @@ test("cli reuses one shared browser session across scenarios and always closes i
   assert.equal(receivedSessions.length, 4);
   assert.ok(receivedSessions.every((session) => session === sessions[0]));
   assert.equal(closed, 1);
+  assert.equal(process.exitCode, 0);
 
   shouldThrow = true;
   await runCli([], {
@@ -334,6 +336,72 @@ test("cli reuses one shared browser session across scenarios and always closes i
   });
   assert.equal(sessions.length, 2);
   assert.equal(closed, 2, "CLI must close the shared browser session when a scenario throws");
+  assert.equal(process.exitCode, 1);
+});
+
+async function runCliScenarios(t, outcomeFor) {
+  const { runCli } = require("../src/rentcars/cli");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-cli-"));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const previousExitCode = process.exitCode;
+  t.after(() => { process.exitCode = previousExitCode; });
+  process.exitCode = 0;
+  t.mock.method(console, "log", () => {});
+  const error = t.mock.method(console, "error", () => {});
+  const close = t.mock.fn(async () => {});
+  t.mock.method(RentCarsScraper.prototype, "launchSharedSession", async () => ({ close }));
+  let calls = 0;
+  t.mock.method(RentCarsScraper.prototype, "run", async () => outcomeFor(++calls));
+  const printSummary = t.mock.fn();
+  const outputCsv = path.join(directory, "offers.csv");
+  await runCli([], {
+    loadConfig: () => ({
+      locations: ["A", "B"], pickupDateOptions: ["2027-01-10", "2027-01-11"],
+      durationDays: [2, 3], sortOrders: ["price"], artifactsDir: directory, outputCsv
+    }),
+    printSummary
+  });
+  assert.equal(close.mock.callCount(), 1);
+  assert.equal(printSummary.mock.callCount(), 1);
+  const [results, failures] = printSummary.mock.calls[0].arguments;
+  const csv = fs.readFileSync(outputCsv, "utf8").trimEnd().split("\n");
+  return { calls, results, failures, csv, error, exitCode: process.exitCode };
+}
+
+test("cli stops both loops on the first denial even without offers", async (t) => {
+  const run = await runCliScenarios(t, () => ({
+    results: [], failures: [{ location: "A", error: "HTTP 403" }], accessDenied: true
+  }));
+  assert.equal(run.calls, 1);
+  assert.equal(run.exitCode, 21);
+  assert.equal(run.csv.length, 1, "header only");
+  assert.equal(run.failures.length, 1);
+  assert.match(run.error.mock.calls[0].arguments[0], /denied access.*remaining scenarios/i);
+});
+
+test("cli keeps offers and errors from earlier scenarios and the denied scenario", async (t) => {
+  const run = await runCliScenarios(t, (call) => ({
+    results: [{ location: "A", provider: `Provider${call}`, totalPrice: 100 * call }],
+    failures: [{ location: "B", error: call === 1 ? "timeout" : "HTTP 429" }],
+    accessDenied: call === 2
+  }));
+  assert.equal(run.calls, 2);
+  assert.equal(run.exitCode, 21);
+  assert.deepEqual(run.results.map(row => row.provider), ["Provider1", "Provider2"]);
+  assert.deepEqual(run.failures.map(row => [row.durationDays, row.error]), [[2, "timeout"], [3, "HTTP 429"]]);
+  assert.equal(run.csv.length, 3);
+  assert.match(run.csv[1], /,2,2027-01-10,2027-01-12,Provider1,/);
+  assert.match(run.csv[2], /,3,2027-01-10,2027-01-13,Provider2,/);
+});
+
+test("cli continues after ordinary failures and exits with 1 when no offers were found", async (t) => {
+  const run = await runCliScenarios(t, () => ({
+    results: [], failures: [{ location: "A", error: "timeout" }], accessDenied: false
+  }));
+  assert.equal(run.calls, 4);
+  assert.equal(run.failures.length, 4);
+  assert.equal(run.exitCode, 1);
+  assert.equal(run.error.mock.callCount(), 0);
 });
 
 test("sequential mode reuses one page and CDP session per scenario, detaches listeners, and resets on failure", async (t) => {
