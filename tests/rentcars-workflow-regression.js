@@ -486,6 +486,12 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   const service = fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8");
   assert.match(service, /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
   assert.match(service, /^TimeoutStartSec=7h$/m);
+  assert.match(service, /^Nice=15$/m);
+  assert.match(service, /^IOSchedulingClass=best-effort$/m);
+  assert.match(service, /^IOSchedulingPriority=7$/m);
+  assert.match(service, /^CPUQuota=150%$/m);
+  assert.match(service, /^MemoryHigh=1024M$/m);
+  assert.match(service, /^MemoryMax=1536M$/m);
 
   const nightPlan = buildOvhSlotPlan("night", { now: "2026-12-23T18:17:00Z" });
   assert.equal(nightPlan.reportProfile, "morning");
@@ -749,6 +755,12 @@ test("smoke validation accepts a complete zero-error result", () => {
 test("smoke workflow runs npm test on push without hitting RentCars.pl from GitHub Actions", () => {
   const smoke = workflow(".github/workflows/rentcars-smoke.yml");
   const steps = smoke.jobs.smoke.steps;
+  assert.equal(smoke.concurrency?.["cancel-in-progress"], true);
+  assert.ok(steps.some((step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.cache/ms-playwright"));
+  const binaryInstall = steps.find((step) => step.run === "npx playwright install chromium");
+  assert.ok(binaryInstall);
+  assert.match(String(binaryInstall.if || ""), /cache-hit != 'true'/);
+  assert.ok(steps.some((step) => step.run === "npx playwright install-deps chromium"));
   assert.ok(steps.some((step) => step.run === "npm test"));
   assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
 });

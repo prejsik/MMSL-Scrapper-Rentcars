@@ -1548,26 +1548,25 @@ class RentCarsScraper {
     ];
 
     for (const locator of locators) {
-      if (!(await locator.count().catch(() => 0))) {
-        continue;
-      }
       if (!(await locator.isVisible().catch(() => false))) {
         continue;
       }
 
-      const disabled = await locator
+      const state = await locator
         .evaluate((element) => {
           const className = String(element.className || "");
-          return Boolean(element.disabled)
+          const disabled = Boolean(element.disabled)
             || element.getAttribute("aria-disabled") === "true"
             || /\bdisabled\b/i.test(className);
+          return { disabled, href: element.getAttribute("href") };
         })
-        .catch(() => false);
-      if (disabled) {
+        .catch(() => null);
+      if (state?.disabled) {
         continue;
       }
 
-      const rawHref = normalizeWhitespace(await locator.getAttribute("href").catch(() => ""));
+      // If the visible control vanished, still try the click. Only null would signal exhaustion.
+      const rawHref = normalizeWhitespace(state?.href);
       const href = /^(?:javascript:|#)/i.test(rawHref) ? "" : rawHref;
       return { locator, href };
     }
