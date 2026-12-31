@@ -104,12 +104,12 @@ test("cancelling a daily run blocks merging and publishing its partial report", 
 function executeNotification({ withBody, pagesSiteAvailable = true, metadataAttempt = "2", metadataRunId = "77",
   malformedMetadata = false, htmlStatus = "200", htmlMarker = true, staleHtml = false,
   localHtmlAvailable = true, reportProfile = "afternoon", notificationPayload, mergeResult = "success",
-  expectedMetadataRequests }) {
-  const daily = workflow(".github/workflows/rentcars-daily.yml");
-  const sendStep = daily.jobs.notify.steps.find((step) => step.name === "Send Telegram notification");
+  expectedMetadataRequests, workflowName = "daily", htmlExitCode = 0 }) {
+  const { jobs } = workflow(`.github/workflows/rentcars-${workflowName}.yml`);
+  const sendStep = jobs.notify.steps.find((step) => step.name === "Send Telegram notification");
   const bashPath = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
 
-  assert.ok(sendStep, "daily notification must have a send step");
+  assert.ok(sendStep, `${workflowName} notification must have a send step`);
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-notify-shell-"));
   const inputDir = path.join(tempDir, "notification-input");
@@ -140,6 +140,7 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
     "  local is_pages_api=false",
     "  local is_metadata=false",
     "  local is_html=false",
+    "  local compressed=false",
     "  local previous=''",
     "  local argument",
     "  for argument in \"$@\"; do",
@@ -147,8 +148,10 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
     "    if [[ \"$argument\" == */repos/*/pages ]]; then is_pages_api=true; fi",
     "    if [[ \"$argument\" == *report-meta.json* ]]; then is_metadata=true; fi",
     "    if [[ \"$argument\" == https://*report.html* ]]; then is_html=true; fi",
+    "    if [[ \"$argument\" == --compressed ]]; then compressed=true; fi",
     "    previous=\"$argument\"",
     "  done",
+    "  if [[ \"$is_html\" != \"$compressed\" ]]; then echo wrong-compression >> \"$REQUESTS_PATH\"; fi",
     "  if [[ \"$is_pages_api\" == true ]]; then",
     "    if [[ \"$MOCK_PAGES_SITE_AVAILABLE\" == true ]]; then",
     "      printf '{\"html_url\":\"https://reports.example.test/rentcars\"}' > \"$output_path\"",
@@ -168,7 +171,7 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
     "    echo html >> \"$REQUESTS_PATH\"",
     "    cp \"$MOCK_PUBLIC_HTML_PATH\" \"$output_path\"",
     "    printf '%s' \"$MOCK_HTML_STATUS\"",
-    "    return 0",
+    "    return \"$MOCK_HTML_EXIT_CODE\"",
     "  fi",
     "  echo telegram >> \"$REQUESTS_PATH\"",
     "  while [[ $# -gt 0 ]]; do",
@@ -194,6 +197,9 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
         MOCK_PUBLIC_HTML_PATH: publicHtmlPath.replaceAll("\\", "/"),
         REQUESTS_PATH: requestsPath.replaceAll("\\", "/"),
         MOCK_HTML_STATUS: htmlStatus,
+        MOCK_HTML_EXIT_CODE: String(htmlExitCode),
+        OVH_RUN_ID: "77",
+        FRESHNESS_PUBLISH: "true",
         TELEGRAM_BOT_TOKEN: "test-token",
         TELEGRAM_CHAT_ID: "test-chat",
         GITHUB_TOKEN: "test-github-token",
@@ -210,6 +216,7 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
     });
     assert.equal(result.status, 0, result.stderr);
     const requests = fs.readFileSync(requestsPath, "utf8").trim().split(/\r?\n/);
+    assert.ok(!requests.includes("wrong-compression"), `${workflowName}: only the report HTML must request compression`);
     assert.equal(requests.filter(value => value === "telegram").length, 1);
     for (const kind of ["metadata", "html"]) {
       assert.ok(requests.filter(value => value === kind).length <= 18, `${kind} requests must remain bounded`);
@@ -223,6 +230,16 @@ function executeNotification({ withBody, pagesSiteAvailable = true, metadataAtte
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 }
+
+test("daily and OVH notifications request compressed HTML and reject curl errors even with matching HTML and HTTP 200", () => {
+  for (const workflowName of ["daily", "publish-ovh"]) {
+    const options = { workflowName, withBody: true };
+    assert.match(executeNotification({ ...options, expectedMetadataRequests: 1 }), /report\.html/);
+    const failed = executeNotification({ ...options, htmlExitCode: 18, expectedMetadataRequests: 18 });
+    assert.doesNotMatch(failed, /report\.html/);
+    assert.match(failed, /Raport nie trafił na stronę/);
+  }
+});
 
 test("daily notification sends one verified report link or one bounded link-free fallback", () => {
   const execute = executeNotification;

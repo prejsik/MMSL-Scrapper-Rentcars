@@ -696,7 +696,7 @@ jobs:
                     const matchesAttempt = Number(metadata.run_attempt) === Number(process.env.EXPECTED_RUN_ATTEMPT);
                     process.exit(matchesRun && matchesAttempt ? 0 : 1);
                   '; then
-                  if html_status=$(curl --silent --show-error --max-time 5 \
+                  if html_status=$(curl --silent --show-error --compressed --max-time 5 \
                     --output "$html_path" \
                     --write-out "%{http_code}" \
                     "${profile_url}report.html?run=${GITHUB_RUN_ID}&run_attempt=${GITHUB_RUN_ATTEMPT}&check=${attempt}"); then
