@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { chromium } = require("playwright");
 
 const { RentCarsScraper } = require("../src/rentcars/scraper");
 const { loadConfig } = require("../src/rentcars/config");
@@ -34,6 +36,55 @@ const target = {
   sortOrder: "price_insurance",
   priceMode: "insurance"
 };
+
+test("location IDs skip label searches and missing IDs keep the city fallback order", async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  page.waitForTimeout = async () => {};
+  const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", pickupTime: "10:00", dropoffTime: "10:00" });
+  const fields = (prefix) => `
+    <select id="${prefix}-location_place">
+      <option value="">Łódź</option>
+      <option value="1">Port Łódź</option>
+      <option value="2">Łódź, Lotnisko</option>
+      <option value="2">Duplikat</option>
+      <option value="3">Łódź, Dworzec</option>
+      <option value="4">Łódź, Centrum</option>
+      <option value="5">Łódź</option>
+    </select>
+    <span id="select2-${prefix}-location_place-container"></span>
+    <input id="${prefix}-date">`;
+  await page.setContent(`<form id="form-cars-search">${fields("pickup")}${fields("return")}
+    <select id="time_range-time_start"><option>10:00</option></select>
+    <select id="time_range-time_end"><option>10:00</option></select></form>`);
+  await page.evaluate(() => {
+    window.unrelatedReads = 0;
+    for (const option of document.querySelectorAll('option[value="1"]')) {
+      Object.defineProperty(option, "textContent", {
+        get() { window.unrelatedReads++; return this.text; }
+      });
+    }
+  });
+  const check = async (value, expected, label) => {
+    assert.equal(await scraper.fillRentCarsForm(page, { location: "lodz", value }), true);
+    for (const prefix of ["pickup", "return"]) {
+      assert.equal(await page.inputValue(`#${prefix}-location_place`), expected);
+      assert.equal(await page.textContent(`#select2-${prefix}-location_place-container`), label);
+    }
+  };
+  await check("2", "2", "Łódź, Lotnisko");
+  assert.equal(await page.evaluate(() => window.unrelatedReads), 0);
+  await check("missing", "5", "Łódź");
+  for (const [remove, expected, label] of [
+    ["5", "4", "Łódź, Centrum"], ["4", "3", "Łódź, Dworzec"],
+    ["3", "2", "Łódź, Lotnisko"], ["2", "1", "Port Łódź"]
+  ]) {
+    await page.locator(`option[value="${remove}"]`).evaluateAll((options) => options.forEach((option) => option.remove()));
+    await check("", expected, label);
+  }
+});
 
 test("default search reads past repeated MM cars until three automatic providers are found", async () => {
   const scraper = new RentCarsScraper(loadConfig([
