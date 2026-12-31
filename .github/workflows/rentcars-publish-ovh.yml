@@ -255,6 +255,36 @@ jobs:
             html_path="${RUNNER_TEMP}/rentcars-current-report.html"
             pages_url=""
             page_url=""
+            has_jq=false
+            if command -v jq >/dev/null 2>&1; then
+              has_jq=true
+            fi
+            extract_pages_url() {
+              if [[ "$has_jq" == true ]]; then
+                jq -er '.html_url | select(type == "string" and test("^https://[^[:space:]]+$")) | sub("/+$"; "")' "$pages_info_path" 2>/dev/null
+              else
+                PAGES_INFO_PATH="$pages_info_path" node -e '
+                  const fs = require("fs");
+                  const payload = JSON.parse(fs.readFileSync(process.env.PAGES_INFO_PATH, "utf8"));
+                  const url = new URL(String(payload.html_url || ""));
+                  if (url.protocol !== "https:") process.exit(1);
+                  process.stdout.write(url.toString().replace(/\/$/, ""));
+                '
+              fi
+            }
+            metadata_matches_run() {
+              if [[ "$has_jq" == true ]]; then
+                jq -e --arg id "$OVH_RUN_ID" '
+                  (if .run_id == null or .run_id == false or .run_id == 0 or .run_id == "" then "" else (.run_id | tostring) end) == $id
+                ' "$metadata_path" >/dev/null 2>&1
+              else
+                META_PATH="$metadata_path" EXPECTED_RUN_ID="$OVH_RUN_ID" node -e '
+                  const fs = require("fs");
+                  const metadata = JSON.parse(fs.readFileSync(process.env.META_PATH, "utf8"));
+                  process.exit(String(metadata.run_id || "") === process.env.EXPECTED_RUN_ID ? 0 : 1);
+                '
+              fi
+            }
             if pages_status=$(curl --silent --show-error --max-time 10 \
               --output "$pages_info_path" \
               --write-out "%{http_code}" \
@@ -263,13 +293,7 @@ jobs:
               --header "X-GitHub-Api-Version: 2022-11-28" \
               "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY}/pages"); then
               if [[ "$pages_status" == "200" ]]; then
-                if pages_url=$(PAGES_INFO_PATH="$pages_info_path" node -e '
-                  const fs = require("fs");
-                  const payload = JSON.parse(fs.readFileSync(process.env.PAGES_INFO_PATH, "utf8"));
-                  const url = new URL(String(payload.html_url || ""));
-                  if (url.protocol !== "https:") process.exit(1);
-                  process.stdout.write(url.toString().replace(/\/$/, ""));
-                '); then
+                if pages_url=$(extract_pages_url); then
                   pages_url="${pages_url%/}/"
                 fi
               fi
@@ -284,12 +308,7 @@ jobs:
                   --output "$metadata_path" \
                   --write-out "%{http_code}" \
                   "${profile_url}report-meta.json?run=${OVH_RUN_ID}&check=${attempt}"); then
-                  if [[ "$metadata_status" == "200" ]] \
-                    && META_PATH="$metadata_path" EXPECTED_RUN_ID="$OVH_RUN_ID" node -e '
-                      const fs = require("fs");
-                      const metadata = JSON.parse(fs.readFileSync(process.env.META_PATH, "utf8"));
-                      process.exit(String(metadata.run_id || "") === process.env.EXPECTED_RUN_ID ? 0 : 1);
-                    '; then
+                  if [[ "$metadata_status" == "200" ]] && metadata_matches_run; then
                     if html_status=$(curl --silent --show-error --compressed --max-time 5 \
                       --output "$html_path" \
                       --write-out "%{http_code}" \
