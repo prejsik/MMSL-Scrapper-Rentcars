@@ -49,7 +49,7 @@ function scraperWithStatuses(statuses) {
   scraper.waitForCollectorOffers = async () => {};
   scraper.collectOffersFromCurrentPage = async () => [{ provider: "A", totalPrice: 200, currency: "PLN",
     priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
-  scraper.loadAdditionalResultPages = async () => ({ mmCoverageComplete: true, rankingCoverageComplete: true });
+  scraper.findLoadMoreControl = async () => null;
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
   return { scraper, browser, visited, calls, emitResponse, button, page };
 }
@@ -101,6 +101,79 @@ for (const status of [403, 429]) {
     });
   }
 }
+
+function scraperWithPager(t, onClick) {
+  const fixture = scraperWithStatuses([200]);
+  const { scraper, page, emitResponse } = fixture;
+  const click = t.mock.fn(async () => onClick(emitResponse));
+  page.waitForLoadState = async () => {};
+  scraper.findLoadMoreControl = async () => click.mock.callCount() ? null : { locator: { click }, href: "/next" };
+  scraper.captureResultPageSignature = async () => String(click.mock.callCount());
+  t.mock.method(scraper, "waitForAdditionalResultEvidence");
+  return { ...fixture, click };
+}
+
+for (const [status, clickFails] of [[403, false], [429, false], [429, true]]) {
+  test(`HTTP ${status} on load more stops before ${clickFails ? "retrying a failed click" : "waiting for results"}`, async (t) => {
+    const { scraper, browser, click, calls, visited } = scraperWithPager(t, async (emitResponse) => {
+      await emitResponse(status);
+      if (clickFails) throw new Error("Click failed during navigation");
+    });
+    const outcome = await scraper.runSingleLocation(browser, target);
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.error.accessDenied, true);
+    assert.match(outcome.error.message, new RegExp(`HTTP ${status}`));
+    assert.equal(shouldRetryLocationOutcome(outcome), false);
+    assert.equal(click.mock.callCount(), 1);
+    assert.deepEqual(visited, ["https://rentcars.pl"]);
+    assert.equal(calls.waits, 1);
+    assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 0);
+  });
+}
+
+test("a refusal during load more takes priority over a failed click and prevents fallback navigation", async (t) => {
+  const { scraper, browser, page, emitResponse, visited, calls } = scraperWithPager(t, async () => {
+    throw new Error("Click failed during navigation");
+  });
+  page.evaluate = async () => {
+    await emitResponse(429);
+    return "chrome-error://chromewebdata/";
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.error.accessDenied, true);
+  assert.match(outcome.error.message, /HTTP 429/);
+  assert.deepEqual(visited, ["https://rentcars.pl"]);
+  assert.equal(calls.waits, 1);
+});
+
+test("Chromium's error document on load more keeps partial offers without waiting or retrying", async (t) => {
+  const { scraper, browser, page, click, calls, visited } = scraperWithPager(t, async () => {});
+  page.evaluate = async () => "chrome-error://chromewebdata/";
+  scraper.collectOffersFromCurrentPage = async () => [{ provider: "MM Cars Rental", totalPrice: 200,
+    currency: "PLN", priceMode: "insurance", priceVerified: true, transmission: "automatic" }];
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(outcome.results.map(row => row.totalPrice), [200]);
+  assert.equal(outcome.rankingCoverageComplete, false);
+  assert.equal(outcome.mmCoverageComplete, true);
+  assert.equal(click.mock.callCount(), 1);
+  assert.deepEqual(visited, ["https://rentcars.pl"]);
+  assert.equal(calls.waits, 1);
+  assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 0);
+});
+
+test("a denied subresource or iframe still allows load more to wait for results", async (t) => {
+  const { scraper, browser, page, calls, visited } = scraperWithPager(t, async (emitResponse) => {
+    await emitResponse(403, { navigation: false });
+    await emitResponse(429, { frame: {} });
+  });
+  page.evaluate = async () => { throw new Error("Execution context was destroyed"); };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(visited, ["https://rentcars.pl"]);
+  assert.equal(calls.waits, 2);
+  assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 1);
+});
 
 test("Chromium's error document ends the search immediately and allows a retry", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
