@@ -122,7 +122,7 @@ test("HTML reserves space only for visible rows on small screens and renders pri
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   await page.setContent(buildHtmlReport(payload(Array(20).fill(input))));
   const rows = page.locator("tbody tr:not([hidden])");
-  const grid = page.locator("tbody").nth(18);
+  const grid = page.locator("tbody").nth(10);
   const visibility = () => grid.evaluate((body) => getComputedStyle(body).contentVisibility);
   const height = (row) => row.getBoundingClientRect().height;
   assert.equal(await visibility(), "auto");
@@ -142,6 +142,36 @@ test("HTML reserves space only for visible rows on small screens and renders pri
   assert.equal(await visibility(), "auto");
   await page.emulateMedia({ media: "print" });
   assert.equal(await visibility(), "visible");
+});
+
+test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
+  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
+  const later = { ...input, start_date: "2026-09-28" };
+  await page.setContent(buildHtmlReport(payload([...Array(30).fill(input), later])));
+  await page.addStyleTag({ content: "td { font-size: 16px !important; }" });
+  const settle = () => page.evaluate(async () => {
+    for (let frame = 0; frame < 5; frame++) await new Promise(requestAnimationFrame);
+  });
+  const grid = page.locator("tbody").nth(14);
+  const height = (element) => element.getBoundingClientRect().height;
+  await page.selectOption("#filter-location-type", "all");
+  await grid.evaluate((element) => element.scrollIntoView());
+  await settle();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await settle();
+  await page.selectOption("#filter-location-type", "airport");
+  await page.fill("#filter-date", input.start_date);
+  await settle();
+  assert.equal(await grid.evaluate(height), await page.locator("tbody").first().evaluate(height));
+  const last = page.locator(".scenario:not([hidden]) tbody").last();
+  assert.equal(await last.evaluate((element) => getComputedStyle(element).contentVisibility), "visible");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await settle();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY <= 1));
 });
 
 test("observed MM stays present in HTML even when the automatic search is incomplete", () => {
