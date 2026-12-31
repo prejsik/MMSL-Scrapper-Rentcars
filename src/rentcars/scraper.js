@@ -1736,11 +1736,12 @@ class RentCarsScraper {
       visited.add(value);
 
       if (Array.isArray(value)) {
-        const normalized = value
-          .map((item) => this.normalizeOfferCandidate(item, target, source))
-          .filter(Boolean);
-        if (normalized.length) {
-          offers.push(...normalized);
+        // Keep siblings ahead of descendants because deduplication keeps the first offer.
+        for (const item of value) {
+          const offer = this.normalizeOfferCandidate(item, target, source);
+          if (offer) {
+            offers.push(offer);
+          }
         }
         for (const item of value) {
           walk(item);
@@ -1758,7 +1759,6 @@ class RentCarsScraper {
   }
 
   normalizeOfferCandidate(candidate, targetInput, source) {
-    const target = makeLocationTarget(targetInput);
     if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
       return null;
     }
@@ -1778,6 +1778,11 @@ class RentCarsScraper {
         candidate.partner?.name
       ])
     );
+    if (!provider) {
+      return null;
+    }
+
+    const target = makeLocationTarget(targetInput);
     const providerRating = firstRating([
       candidate.providerRating,
       candidate.supplierRating,
@@ -1854,7 +1859,7 @@ class RentCarsScraper {
       ? protectedPriceMoney
       : basePriceMoney || protectedPriceMoney;
 
-    if (!provider || !parsedMoney) {
+    if (!parsedMoney) {
       return null;
     }
 
