@@ -391,13 +391,17 @@ class RentCarsScraper {
 
     const responseCollector = this.createResponseCollector();
     let lastPageStatus = null;
+    const assertPageAccess = () => {
+      const denied = accessDeniedError(lastPageStatus);
+      if (denied) throw denied;
+    };
     page.on("response", async (response) => {
       try {
         if (response.request().isNavigationRequest() && response.frame() === page.mainFrame()) {
           lastPageStatus = response.status();
         }
       } catch {
-        // Playwright throws when the frame is already gone; the status is only a diagnostic.
+        // Playwright can throw when the frame is already gone.
       }
       await this.captureResponseOffers(responseCollector, response, target);
     });
@@ -409,11 +413,8 @@ class RentCarsScraper {
       await this.dismissObstructiveOverlays(page);
 
       await this.fillSearchForm(page, target);
-      await this.submitSearch(page);
-      const submitDenied = accessDeniedError(lastPageStatus);
-      if (submitDenied) {
-        throw submitDenied;
-      }
+      await this.submitSearch(page, assertPageAccess);
+      assertPageAccess();
       await this.waitForResults(page);
       if (this.prefersAutomaticTransmission()) {
         responseCollector.clear();
@@ -425,10 +426,7 @@ class RentCarsScraper {
 
       const pageOffers = await this.collectOffersFromCurrentPage(page, target);
       const coverage = await this.loadAdditionalResultPages(page, target, responseCollector, pageOffers);
-      const lateDenied = accessDeniedError(lastPageStatus);
-      if (lateDenied) {
-        throw lateDenied;
-      }
+      assertPageAccess();
       const offers = dedupeOffers([
         ...responseCollector.getOffers(),
         ...pageOffers
@@ -1206,7 +1204,7 @@ class RentCarsScraper {
     }
   }
 
-  async submitSearch(page) {
+  async submitSearch(page, assertPageAccess) {
     await this.acceptCookies(page);
     await this.dismissObstructiveOverlays(page);
 
@@ -1226,6 +1224,7 @@ class RentCarsScraper {
         await button.click({ timeout: timeoutMs });
         const resultDeadline = Date.now() + timeoutMs;
         do {
+          assertPageAccess?.();
           if (await this.hasPickupLocationValidationError(page)) {
             throw new Error("Pick-up location was not accepted by RentCars.pl.");
           }
