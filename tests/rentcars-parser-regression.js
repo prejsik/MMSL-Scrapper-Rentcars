@@ -176,6 +176,59 @@ test("payload extraction rejects model-only records and keeps supplier fields", 
   );
 });
 
+function pageWithDocument(documentMock) {
+  return {
+    evaluate: async (callback, argument) => {
+      const originalDocument = global.document;
+      global.document = documentMock;
+      try {
+        return callback(argument);
+      } finally {
+        if (originalDocument === undefined) {
+          delete global.document;
+        } else {
+          global.document = originalDocument;
+        }
+      }
+    }
+  };
+}
+
+test("script extraction preserves offers in document order across scripts, templates and comments", async () => {
+  const scraper = new RentCarsScraper({ transmission: "any" });
+  const candidates = ["Provider C", "Provider A", "Provider B"].map((providerName, index) => ({
+    providerName, totalPrice: 360 - index, insurance: { total: 60 }, transmission: "manual"
+  }));
+  const script = (candidate) =>
+    `<script type="application/json">${JSON.stringify({ data: { results: [candidate] } })}</script>`;
+  const page = pageWithDocument({
+    documentElement: { outerHTML: `
+      ${script(candidates[0])}
+      <template>${script(candidates[1])}</template>
+      <script>invalid [</script>
+      <!-- ${script(candidates[2])} -->
+      ${script(candidates[0])}
+    ` }
+  });
+
+  for (const target of [baseTarget, insuranceTarget]) {
+    const expected = scraper.extractOffersFromUnknownPayload(candidates, target, "script");
+    assert.equal(expected.length, 3);
+    assert.deepEqual(await scraper.extractOffersFromPageScripts(page, target), expected);
+  }
+});
+
+test("a page without offers returns empty results from both sources", async () => {
+  const scraper = new RentCarsScraper({ transmission: "any" });
+  const page = pageWithDocument({
+    documentElement: { outerHTML: "<html><body></body></html>" },
+    querySelectorAll: () => []
+  });
+  assert.deepEqual(await scraper.extractOffersFromDom(page, baseTarget), []);
+  assert.deepEqual(await scraper.extractOffersFromPageScripts(page, baseTarget), []);
+  assert.deepEqual(await scraper.collectOffersFromCurrentPage(page, baseTarget), []);
+});
+
 test("DOM extraction preserves a standalone manual label beside automatic climate", async () => {
   const scraper = new RentCarsScraper({ transmission: "any" });
   const cardText = "Manualna\nAutomatic climate control";
@@ -195,28 +248,29 @@ test("DOM extraction preserves a standalone manual label beside automatic climat
       return null;
     }
   };
-  const documentMock = {
+  const page = pageWithDocument({
     querySelectorAll: (selector) => selector === ".car-search-result-item" ? [card] : []
-  };
-  const page = {
-    evaluate: async (callback, argument) => {
-      const originalDocument = global.document;
-      global.document = documentMock;
-      try {
-        return callback(argument);
-      } finally {
-        if (originalDocument === undefined) {
-          delete global.document;
-        } else {
-          global.document = originalDocument;
-        }
-      }
-    }
-  };
+  });
 
   const offers = await scraper.extractOffersFromDom(page, insuranceTarget);
 
-  assert.equal(offers.length, 1);
-  assert.equal(offers[0].provider, "Provider A");
-  assert.equal(offers[0].transmission, "manual");
+  assert.deepEqual(offers, [{
+    provider: "Provider A",
+    providerRating: null,
+    totalPrice: 420,
+    currency: "PLN",
+    basePrice: 360,
+    protectedPrice: 420,
+    priceVerified: true,
+    location: insuranceTarget.location,
+    requestedLocation: insuranceTarget.requestedLocation,
+    pickupLocation: insuranceTarget.location,
+    pickupLocationId: insuranceTarget.value,
+    sortOrder: insuranceTarget.sortOrder,
+    sortLabel: "po cenie z ubezpieczeniem",
+    priceMode: "insurance",
+    transmission: "manual",
+    offerRank: 0,
+    source: "dom"
+  }]);
 });

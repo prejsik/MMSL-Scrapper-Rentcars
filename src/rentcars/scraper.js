@@ -1647,13 +1647,20 @@ class RentCarsScraper {
 
   async extractOffersFromPageScripts(page, targetInput) {
     const target = makeLocationTarget(targetInput);
-    const html = await page.content();
-    const scriptContents = [];
-    const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-    let match;
-    while ((match = scriptRegex.exec(html)) != null) {
-      scriptContents.push(match[1]);
-    }
+    const scriptContents = await page.evaluate(() => {
+      // Scan serialized HTML so scripts in templates and comments stay in document order.
+      const html = document.documentElement?.outerHTML || "";
+      const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+      const contents = [];
+      let match;
+      while ((match = scriptRegex.exec(html)) != null) {
+        // extractOffersFromUnknownPayload only normalizes array entries.
+        if (match[1].includes("[")) {
+          contents.push(match[1]);
+        }
+      }
+      return contents;
+    });
 
     const offers = [];
     for (const content of scriptContents) {
@@ -1863,7 +1870,7 @@ class RentCarsScraper {
 
   async extractOffersFromDom(page, targetInput) {
     const target = makeLocationTarget(targetInput);
-    const rawCandidates = await page.evaluate((targetData) => {
+    const candidatesJson = await page.evaluate((targetData) => {
       const defaultLocation = targetData.location;
       const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
       const results = [];
@@ -2036,7 +2043,8 @@ class RentCarsScraper {
         }
       }
 
-      return results;
+      // Send one string instead of making Playwright serialize every field separately.
+      return JSON.stringify(results);
     }, {
       location: target.location,
       requestedLocation: target.requestedLocation,
@@ -2046,7 +2054,7 @@ class RentCarsScraper {
     });
 
     const offers = [];
-    for (const candidate of rawCandidates) {
+    for (const candidate of JSON.parse(candidatesJson)) {
       const money = parseMoney(candidate.priceText);
       if (!money) {
         continue;
