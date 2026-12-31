@@ -12,6 +12,74 @@ function scraper(config = {}) {
     transmission: "any", locationConcurrency: 1, sortOrders: ["price_insurance"], ...config });
 }
 
+test("only a settled page without cookie candidates skips the ordered scan", async (t) => {
+  const subject = scraper();
+  const banner = t.mock.method(subject, "cookieBannerLooksVisible", async () => false);
+  const probe = {
+    or: () => probe,
+    count: async () => 0,
+    first: () => ({ isVisible: async () => false })
+  };
+  const page = { evaluate: async () => true, locator: () => probe, getByText: () => probe, getByRole: () => probe };
+  await subject.acceptCookies(page);
+  assert.equal(banner.mock.callCount(), 0);
+
+  t.mock.method(page, "evaluate", async () => false, { times: 1 });
+  await subject.acceptCookies(page);
+  assert.equal(banner.mock.callCount(), 1, "a new document keeps the usual scan");
+
+  probe.count = async () => { throw new Error("navigation"); };
+  await subject.acceptCookies(page);
+  assert.equal(banner.mock.callCount(), 2, "an inconclusive probe must not skip the scan");
+});
+
+test("cookie checks preserve priority, accessible names and retries for late buttons", async (t) => {
+  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ offline: true });
+  const subject = scraper();
+  await page.goto("data:text/html,<body></body>");
+  await page.waitForTimeout(500);
+  const banner = t.mock.method(subject, "cookieBannerLooksVisible");
+  const show = (html) => page.evaluate((markup) => { document.body.innerHTML = markup; }, html);
+  const waits = [];
+  t.mock.method(page, "waitForTimeout", async (ms) => {
+    waits.push(ms);
+    if (ms === 500) await show('<button id="late">Zgadzam się</button>');
+  });
+  await page.evaluate(() => {
+    window.clicks = [];
+    window.addEventListener("click", (event) => {
+      window.clicks.push(event.target.id);
+      document.body.replaceChildren();
+    });
+  });
+  await show('<button>Szukaj</button><a href="#">Accept</a>');
+  await subject.acceptCookies(page);
+  assert.equal(banner.mock.callCount(), 0, "no individual checks on an unrelated page");
+
+  await show('<button hidden aria-label="Accept all cookies">OK</button>');
+  await subject.acceptCookies(page);
+  assert.equal(banner.mock.callCount(), 1, "a hidden candidate still gets the ordered checks");
+  assert.deepEqual(waits, []);
+
+  await show('<button id="aria" aria-label="Odrzuć opcjonalne">OK</button>');
+  await subject.acceptCookies(page);
+  await show(`<button hidden data-testid="cookie-accept-all">OK</button><button id="lower">Continue</button>
+    <button id="preferred" aria-label="Akceptuj wszystkie">OK</button>`);
+  await subject.acceptCookies(page);
+  await show(`<button id="lower">Accept all cookies</button>
+    <button id="onetrust-accept-btn-handler">OK</button>`);
+  await subject.acceptCookies(page);
+  for (const signal of ['<aside id="onetrust-banner-sdk">Cookies</aside>', '<p>Consent to cookies</p>']) {
+    await show(signal);
+    await subject.acceptCookies(page);
+  }
+  assert.deepEqual(await page.evaluate(() => window.clicks), ["aria", "preferred", "onetrust-accept-btn-handler", "late", "late"]);
+  assert.deepEqual(waits, [800, 800, 800, 500, 800, 500, 800]);
+});
+
 test("fast mode reuses cached scripts between checks and never requests images or fonts", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
   const hits = {};
