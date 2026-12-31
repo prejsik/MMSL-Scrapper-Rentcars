@@ -113,6 +113,70 @@ function scraperWithPager(t, onClick) {
   return { ...fixture, click };
 }
 
+function useResultPolling({ scraper, page }, { loading, result }) {
+  delete scraper.waitForResults;
+  page.waitForLoadState = async () => {};
+  page.getByText = () => ({ first: () => ({ isVisible: loading }) });
+  const locator = page.locator;
+  page.locator = (selector) => selector === ".car-search-result-item"
+    ? { first: () => ({ isVisible: result }) }
+    : locator(selector);
+}
+
+for (const [status, loading] of [[403, true], [429, false]]) {
+  test(`late HTTP ${status} stops polling ${loading ? "the loading screen" : "for offers"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"] });
+    const fixture = scraperWithStatuses([200]);
+    const { scraper, browser, page, emitResponse } = fixture;
+    useResultPolling(fixture, { loading: async () => loading, result: async () => false });
+    page.waitForTimeout = t.mock.fn(async (ms) => {
+      t.mock.timers.tick(ms);
+      await emitResponse(status);
+    });
+    t.mock.method(scraper, "waitForCollectorOffers");
+    const outcome = await scraper.runSingleLocation(browser, target);
+    assert.equal(outcome.error.accessDenied, true);
+    assert.match(outcome.error.message, new RegExp(`HTTP ${status}`));
+    assert.equal(shouldRetryLocationOutcome(outcome), false);
+    assert.equal(page.waitForTimeout.mock.callCount(), 1);
+    assert.equal(scraper.waitForCollectorOffers.mock.callCount(), 0);
+  });
+}
+
+test("a refusal while the next page settles skips waiting for further evidence", async (t) => {
+  const fixture = scraperWithPager(t, async () => {});
+  const { scraper, browser, page, emitResponse, click } = fixture;
+  useResultPolling(fixture, { loading: async () => false, result: async () => true });
+  page.waitForTimeout = async () => {
+    if (click.mock.callCount()) await emitResponse(429);
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.error.accessDenied, true);
+  assert.equal(click.mock.callCount(), 1);
+  assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 0);
+});
+
+test("delayed offers still settle after a successful navigation and unrelated refusals", async (t) => {
+  const fixture = scraperWithStatuses([200]);
+  const { scraper, browser, page, emitResponse } = fixture;
+  const waits = [];
+  useResultPolling(fixture, { loading: async () => false, result: async () => waits.length >= 2 });
+  page.waitForTimeout = async (ms) => {
+    waits.push(ms);
+    await emitResponse(200);
+    await emitResponse(403, { navigation: false });
+    await emitResponse(429, { frame: {} });
+    if (waits.length === 1) {
+      t.mock.method(page, "mainFrame", () => { throw new Error("Frame detached"); }, { times: 1 });
+      await emitResponse(403);
+    }
+  };
+  const outcome = await scraper.runSingleLocation(browser, target);
+  assert.equal(outcome.ok, true);
+  assert.deepEqual(waits, [400, 400, 600]);
+  assert.deepEqual(outcome.results.map(row => row.totalPrice), [200]);
+});
+
 for (const [status, clickFails] of [[403, false], [429, false], [429, true]]) {
   test(`HTTP ${status} on load more stops before ${clickFails ? "retrying a failed click" : "waiting for results"}`, async (t) => {
     const { scraper, browser, click, calls, visited } = scraperWithPager(t, async (emitResponse) => {
