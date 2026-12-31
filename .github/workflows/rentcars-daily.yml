@@ -152,113 +152,115 @@ jobs:
             exit 0
           fi
 
-          node -e '
-            const fs = require("fs");
-            const { defaultLocationCities, expectedAirportCount } = require("./src/rentcars/locations");
-            const { primaryRunCycleDate } = require("./src/rentcars/watchdog");
+          if [[ -n "$RUN_SLOT" ]]; then
+            # Planned slots always use the configured schedule, never dispatch defaults.
+            INPUT_LOCATIONS=""; INPUT_ROLLING_DAYS=""; INPUT_DURATIONS=""
+            INPUT_SPEED_MODE=""; INPUT_SORT_ORDERS=""; INPUT_LOCATION_CONCURRENCY=""
+          fi
 
-            const env = process.env;
-            const slot = env.RUN_SLOT || "";
-            const input = slot
-              ? { locations: "", rollingDays: "", durations: "", speedMode: "", sortOrders: "", locationConcurrency: "" }
-              : {
-                  locations: env.INPUT_LOCATIONS || "",
-                  rollingDays: env.INPUT_ROLLING_DAYS || "",
-                  durations: env.INPUT_DURATIONS || "",
-                  speedMode: env.INPUT_SPEED_MODE || "",
-                  sortOrders: env.INPUT_SORT_ORDERS || "",
-                  locationConcurrency: env.INPUT_LOCATION_CONCURRENCY || ""
-                };
+          export INPUT_LOCATIONS INPUT_ROLLING_DAYS INPUT_DURATIONS INPUT_SPEED_MODE INPUT_SORT_ORDERS INPUT_LOCATION_CONCURRENCY
+          node <<'NODE'
+          const fs = require("node:fs");
+          const { defaultLocationCities, expectedAirportCount } = require("./src/rentcars/locations");
+          const { primaryRunCycleDate } = require("./src/rentcars/watchdog");
 
-            const locations = input.locations || defaultLocationCities().join(",");
-            const defaultRollingDays = slot === "daytime" ? env.SCHEDULE_DAYTIME_ROLLING_DAYS : env.SCHEDULE_ROLLING_DAYS;
-            const rollingDays = input.rollingDays || defaultRollingDays || "";
-            const durations = input.durations || env.SCHEDULE_DURATIONS || "";
-            const speedMode = input.speedMode || env.SCHEDULE_SPEED_MODE || "";
-            const sortOrders = input.sortOrders || env.SCHEDULE_SORT_ORDERS || "";
-            const locationConcurrency = input.locationConcurrency || env.SCHEDULE_LOCATION_CONCURRENCY || "";
+          const env = process.env;
+          const locations = env.INPUT_LOCATIONS || defaultLocationCities().join(",");
+          const defaultRollingDays = env.RUN_SLOT === "daytime"
+            ? env.SCHEDULE_DAYTIME_ROLLING_DAYS
+            : env.SCHEDULE_ROLLING_DAYS;
+          const rollingDays = env.INPUT_ROLLING_DAYS || defaultRollingDays;
+          const durations = env.INPUT_DURATIONS || env.SCHEDULE_DURATIONS;
+          const speedMode = env.INPUT_SPEED_MODE || env.SCHEDULE_SPEED_MODE;
+          const sortOrders = env.INPUT_SORT_ORDERS || env.SCHEDULE_SORT_ORDERS;
+          const locationConcurrency = env.INPUT_LOCATION_CONCURRENCY || env.SCHEDULE_LOCATION_CONCURRENCY;
 
-            if (!/^[0-9]+$/.test(rollingDays) || Number(rollingDays) < 1) {
-              console.log(`::error::rolling_days must be a positive integer. Received: ${rollingDays}`);
-              process.exit(1);
+          const fail = (message) => {
+            console.log(`::error::${message}`);
+            process.exit(1);
+          };
+
+          if (!/^[0-9]+$/.test(rollingDays) || Number.parseInt(rollingDays, 10) < 1) {
+            fail(`rolling_days must be a positive integer. Received: ${rollingDays}`);
+          }
+          if (!/^[1-6]$/.test(locationConcurrency)) {
+            fail(`location_concurrency must be an integer from 1 to 6. Received: ${locationConcurrency}`);
+          }
+
+          const durationParts = durations.split(",");
+          for (const duration of durationParts) {
+            const trimmed = duration.replace(/\s+/g, "");
+            if (!/^[0-9]+$/.test(trimmed) || Number.parseInt(trimmed, 10) < 1) {
+              fail(`durations must contain positive integers. Received: ${duration}`);
             }
-            if (!/^[1-6]$/.test(locationConcurrency)) {
-              console.log(`::error::location_concurrency must be an integer from 1 to 6. Received: ${locationConcurrency}`);
-              process.exit(1);
-            }
+          }
 
-            const durationParts = durations.split(",");
-            for (const duration of durationParts) {
-              const trimmed = duration.replace(/\s+/g, "");
-              if (!/^[0-9]+$/.test(trimmed) || Number(trimmed) < 1) {
-                console.log(`::error::durations must contain positive integers. Received: ${duration}`);
-                process.exit(1);
-              }
-            }
+          const durationCount = durationParts.length;
+          const rollingDaysNumber = Number.parseInt(rollingDays, 10);
+          const expectedScenarioCount = rollingDaysNumber * durationCount;
+          const airportCount = expectedAirportCount(locations.split(","));
+          const sortCount = sortOrders.split(",").map((x) => x.trim()).filter(Boolean).length || 1;
+          const expectedCheckCount = expectedScenarioCount * airportCount * sortCount;
 
-            const rollingDaysNumber = Number(rollingDays);
-            const durationCount = durationParts.length;
-            const expectedScenarioCount = rollingDaysNumber * durationCount;
-            const airportCount = expectedAirportCount(locations.split(","));
-            const sortCount = sortOrders.split(",").map((x) => x.trim()).filter(Boolean).length || 1;
-            const expectedCheckCount = expectedScenarioCount * airportCount * sortCount;
+          const scheduled = Boolean(env.RUN_SLOT);
+          const time = scheduled ? Date.parse(env.RUN_CREATED_AT) : Date.now();
+          if (!Number.isFinite(time)) {
+            throw new Error("Missing original scheduled run creation time.");
+          }
+          let firstDate;
+          if (env.RUN_SLOT === "night") {
+            firstDate = primaryRunCycleDate(time);
+          } else {
+            const localDate = new Intl.DateTimeFormat("en-CA", {
+              timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit"
+            }).format(new Date(time));
+            const next = new Date(`${localDate}T12:00:00Z`);
+            next.setUTCDate(next.getUTCDate() + 1);
+            firstDate = next.toISOString().slice(0, 10);
+          }
 
-            const scheduled = Boolean(slot);
-            const time = scheduled ? Date.parse(env.RUN_CREATED_AT) : Date.now();
-            if (!Number.isFinite(time)) throw new Error("Missing original scheduled run creation time.");
+          const dates = [];
+          const baseDate = new Date(`${firstDate}T12:00:00Z`);
+          for (let dayIndex = 0; dayIndex < rollingDaysNumber; dayIndex += 1) {
+            const current = new Date(baseDate.getTime());
+            current.setUTCDate(current.getUTCDate() + dayIndex);
+            dates.push(current.toISOString().slice(0, 10));
+          }
 
-            let firstDate;
-            if (slot === "night") {
-              firstDate = primaryRunCycleDate(time);
-            } else {
-              const localDate = new Intl.DateTimeFormat("en-CA", {
-                timeZone: "Europe/Warsaw", year: "numeric", month: "2-digit", day: "2-digit"
-              }).format(new Date(time));
-              const next = new Date(`${localDate}T12:00:00Z`);
-              next.setUTCDate(next.getUTCDate() + 1);
-              firstDate = next.toISOString().slice(0, 10);
-            }
+          const chunkSize = durationCount >= 11 ? 3 : 5;
+          const include = [];
+          for (let index = 0; index < dates.length; index += chunkSize) {
+            include.push({
+              chunk_id: String(include.length + 1).padStart(3, "0"),
+              start_dates: dates.slice(index, index + chunkSize).join(",")
+            });
+          }
+          const runStartedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+          const startDates = dates.join(",");
+          const matrixJson = JSON.stringify({ include });
 
-            const dates = [];
-            const baseDate = new Date(`${firstDate}T00:00:00Z`);
-            for (let dayIndex = 0; dayIndex < rollingDaysNumber; dayIndex += 1) {
-              const d = new Date(baseDate.getTime() + dayIndex * 86400000);
-              dates.push(d.toISOString().slice(0, 10));
-            }
+          fs.appendFileSync(env.GITHUB_OUTPUT, [
+            `locations=${locations}`,
+            `rolling_days=${rollingDays}`,
+            `start_dates=${startDates}`,
+            `durations=${durations}`,
+            `speed_mode=${speedMode}`,
+            `sort_orders=${sortOrders}`,
+            `location_concurrency=${locationConcurrency}`,
+            `expected_scenario_count=${expectedScenarioCount}`,
+            `expected_check_count=${expectedCheckCount}`,
+            `run_started_at=${runStartedAt}`,
+            `matrix=${matrixJson}`,
+            ""
+          ].join("\n"));
 
-            const chunkSize = durationCount >= 11 ? 3 : 5;
-            const include = [];
-            for (let index = 0; index < dates.length; index += chunkSize) {
-              include.push({
-                chunk_id: String(include.length + 1).padStart(3, "0"),
-                start_dates: dates.slice(index, index + chunkSize).join(",")
-              });
-            }
-            const matrixJson = JSON.stringify({ include });
-            const runStartedAt = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-            const startDates = dates.join(",");
-
-            fs.appendFileSync(env.GITHUB_OUTPUT, [
-              `locations=${locations}`,
-              `rolling_days=${rollingDays}`,
-              `start_dates=${startDates}`,
-              `durations=${durations}`,
-              `speed_mode=${speedMode}`,
-              `sort_orders=${sortOrders}`,
-              `location_concurrency=${locationConcurrency}`,
-              `expected_scenario_count=${expectedScenarioCount}`,
-              `expected_check_count=${expectedCheckCount}`,
-              `run_started_at=${runStartedAt}`,
-              `matrix=${matrixJson}`
-            ].join("\n") + "\n");
-
-            console.log(`Locations: ${locations}`);
-            console.log(`Rolling days: ${rollingDays}`);
-            console.log(`Durations: ${durations}`);
-            console.log(`Expected scenarios: ${expectedScenarioCount}`);
-            console.log(`Expected airport checks: ${expectedCheckCount}`);
-            console.log(`Dates per chunk: ${chunkSize}`);
-          '
+          console.log(`Locations: ${locations}`);
+          console.log(`Rolling days: ${rollingDays}`);
+          console.log(`Durations: ${durations}`);
+          console.log(`Expected scenarios: ${expectedScenarioCount}`);
+          console.log(`Expected airport checks: ${expectedCheckCount}`);
+          console.log(`Dates per chunk: ${chunkSize}`);
+          NODE
 
   scrape:
     name: Scrape chunk ${{ matrix.chunk_id }}

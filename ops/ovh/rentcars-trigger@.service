@@ -6,5 +6,11 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 TimeoutStartSec=7h
+Nice=15
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+CPUQuota=150%
+MemoryHigh=1024M
+MemoryMax=1536M
 Environment=RENTCARS_REPO_DIR=%h/projects/rentcars-tool
 ExecStart=%h/.local/bin/rentcars-trigger %i

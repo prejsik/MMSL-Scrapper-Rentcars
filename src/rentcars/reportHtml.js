@@ -853,10 +853,16 @@ function buildHtmlReport(payload) {
       const rowHeight = (entry.contentRect.height + 10) / count - 10;
       document.body.style.setProperty("--row-height", rowHeight + "px");
     });
+    // The report is static. Keep the grids in the order used to count rows from the bottom.
+    const filterSections = Array.from(document.querySelectorAll(".scenario"), (section) => ({
+      section, tbody: section.querySelector("tbody")
+    })).reverse();
     function applyFilters() {
       const offerView = transmissionControl.value;
       const locationType = locationTypeControl.value;
-      document.body.dataset.offerView = offerView;
+      if (document.body.dataset.offerView !== offerView) document.body.dataset.offerView = offerView;
+      const stateAttr = "data-mm-state-" + offerView;
+      const top1Attr = "data-top1-high-" + offerView;
       const date = dateControl.value;
       const selectedLocations = selectedValues(multiControls[0]);
       const selectedDurations = selectedValues(multiControls[1]);
@@ -865,27 +871,30 @@ function buildHtmlReport(payload) {
       multiControls.forEach(updateMultiSummary);
       if (gridObserver) gridObserver.disconnect();
       let rowsBelow = 0;
-      for (const section of Array.from(document.querySelectorAll(".scenario")).reverse()) {
+      for (const { section, tbody } of filterSections) {
         const scenarioMatch = (!date || section.dataset.date === date)
           && (!selectedDurations.size || selectedDurations.has(section.dataset.duration));
         let visibleRows = 0;
-        for (const row of section.querySelectorAll("tbody tr")) {
-          const mmState = offerView === "all" ? row.dataset.mmStateAll : row.dataset.mmStateAutomatic;
-          const top1High = offerView === "all" ? row.dataset.top1HighAll : row.dataset.top1HighAutomatic;
-          const top1State = top1High === "true" ? "high" : "normal";
-          const top1Match = !selectedTop1States.size || selectedTop1States.has(top1State);
-          const locationTypeMatch = locationType === "all" || row.dataset.locationType === locationType;
-          const locationMatch = !selectedLocations.size || selectedLocations.has(row.dataset.location);
-          const stateMatch = !selectedStates.size || selectedStates.has(mmState);
-          const visible = scenarioMatch && locationTypeMatch && locationMatch && stateMatch && top1Match;
-          row.hidden = !visible;
-          if (visible) visibleRows += 1;
+        // A hidden section already has all its rows hidden. Recheck it when it matches again.
+        if (scenarioMatch || !section.hidden) {
+          const rows = tbody.rows;
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            const visible = scenarioMatch
+              && (locationType === "all" || row.getAttribute("data-location-type") === locationType)
+              && (!selectedLocations.size || selectedLocations.has(row.getAttribute("data-location")))
+              && (!selectedStates.size || selectedStates.has(row.getAttribute(stateAttr)))
+              && (!selectedTop1States.size || selectedTop1States.has(row.getAttribute(top1Attr) === "true" ? "high" : "normal"));
+            if (row.hidden === visible) row.hidden = !visible;
+            if (visible) visibleRows += 1;
+          }
+          const empty = visibleRows === 0;
+          if (section.hidden !== empty) section.hidden = empty;
+          section.style.setProperty("--visible-rows", visibleRows);
         }
-        section.hidden = visibleRows === 0;
-        section.style.setProperty("--visible-rows", visibleRows);
         // Keep at least six matching rows ready for End (over 2.5 screens at 390 × 844).
         section.classList.toggle("ready", rowsBelow < 6);
-        if (!rowsBelow && visibleRows && gridObserver) gridObserver.observe(section.querySelector("tbody"));
+        if (!rowsBelow && visibleRows && gridObserver) gridObserver.observe(tbody);
         rowsBelow += visibleRows;
       }
     }

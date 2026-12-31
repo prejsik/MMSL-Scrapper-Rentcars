@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
+const { execFile } = require("node:child_process");
 const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
 
 const { mergePayloads } = require("../src/rentcars/mergeResults");
@@ -14,6 +14,19 @@ const startDate = "2026-09-10";
 const location = "Warszawa, Lotnisko-Okecie";
 const sortOrder = "price_insurance";
 const ROOT = path.resolve(__dirname, "..");
+const dailyWorkflow = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-daily.yml"), "utf8"));
+
+function execFileAsync(command, args, options = {}) {
+  return new Promise((resolve) => {
+    execFile(command, args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, ...options }, (error, stdout, stderr) => {
+      resolve({
+        status: error ? (typeof error.code === "number" ? error.code : 1) : 0,
+        stdout: stdout || "",
+        stderr: stderr || ""
+      });
+    });
+  });
+}
 
 function expectedTarget(mmCoverageComplete) {
   const target = {
@@ -168,10 +181,9 @@ const mergeCases = [
 ];
 
 for (const item of mergeCases) {
-  test(`merge saves ${item.name} report before the workflow completeness gate returns ${item.exit}`, async () => {
+  test(`merge saves ${item.name} report before the workflow completeness gate returns ${item.exit}`, { concurrency: true }, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-merge-gate-"));
-    const daily = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-daily.yml"), "utf8"));
-    const steps = daily.jobs.merge.steps;
+    const steps = dailyWorkflow.jobs.merge.steps;
     const gate = steps.find(step => step.name === "Fail incomplete merged report for workflow retry");
     const output = path.join(dir, "output", "rentcars-results-latest.json");
     try {
@@ -179,10 +191,9 @@ for (const item of mergeCases) {
       fs.writeFileSync(path.join(dir, "parts", "chunk.json"), JSON.stringify({ scenarios: [scenario({
         provider: "MM Cars Rental", price: 200, mmCoverageComplete: true, failed: item.failed
       })] }));
-      const merge = spawnSync(process.execPath, [path.join(ROOT, "src/rentcars/mergeResults.js"),
+      const merge = await execFileAsync(process.execPath, [path.join(ROOT, "src/rentcars/mergeResults.js"),
         "--input-dir", path.join(dir, "parts"), "--output-json", output,
-        `--expected-scenario-count=${item.expectedScenarios}`, `--expected-check-count=${item.expectedChecks}`],
-      { encoding: "utf8" });
+        `--expected-scenario-count=${item.expectedScenarios}`, `--expected-check-count=${item.expectedChecks}`]);
       assert.equal(merge.status, 0, merge.stderr);
       const payload = JSON.parse(fs.readFileSync(output, "utf8"));
       assert.equal(payload.run_status, item.status);
@@ -196,7 +207,7 @@ for (const item of mergeCases) {
           `node "${path.join(ROOT, "src/rentcars/reportHtml.js").replaceAll("\\", "/")}"`)
           .replace("node src/rentcars/dailyNotification.js",
             `node "${path.join(ROOT, "src/rentcars/dailyNotification.js").replaceAll("\\", "/")}"`);
-        const rendered = spawnSync(bash, ["-eo", "pipefail", "-c", script], { cwd: dir, encoding: "utf8", env: {
+        const rendered = await execFileAsync(bash, ["-eo", "pipefail", "-c", script], { cwd: dir, env: {
           ...process.env, RUN_ID: "77", RUN_ATTEMPT: "2", RUN_EVENT: "schedule", REPORT_PROFILE: "afternoon",
           GITHUB_OUTPUT: stepOutput.replaceAll("\\", "/"), EXPECTED_START_DATES: startDate, EXPECTED_DURATIONS: "2"
         } });
@@ -214,7 +225,7 @@ for (const item of mergeCases) {
       assert.match(fs.readFileSync(stepOutput, "utf8"), /report_exists=true/);
       assert.match(fs.readFileSync(stepOutput, "utf8"), /metadata_exists=true/);
       const run = (gate?.run || ":").replaceAll("output/rentcars-results-latest.json", `"${output.replaceAll("\\", "/")}"`);
-      const result = spawnSync(bash, ["-eo", "pipefail", "-c", run], { cwd: ROOT, encoding: "utf8" });
+      const result = await execFileAsync(bash, ["-eo", "pipefail", "-c", run], { cwd: ROOT });
       assert.equal(result.status, item.exit, `${item.name}: ${result.stderr || "incomplete merge must not leave Actions green"}`);
       assert.equal(fs.existsSync(output), true, "gate must preserve the saved result");
       assert.equal(fs.readFileSync(htmlPath, "utf8"), html, "gate must preserve the report for publication and backup");
@@ -237,20 +248,19 @@ for (const item of mergeCases) {
   });
 }
 
-test("workflow completeness gate rejects missing and malformed JSON", () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-merge-invalid-"));
-  try {
-    const daily = yaml.parse(fs.readFileSync(path.join(ROOT, ".github/workflows/rentcars-daily.yml"), "utf8"));
-    const gate = daily.jobs.merge.steps.find(step => step.name === "Fail incomplete merged report for workflow retry");
-    const input = path.join(dir, "result.json");
-    const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
-    for (const contents of [null, "{not-json"]) {
+test("workflow completeness gate rejects missing and malformed JSON", { concurrency: true }, async () => {
+  const gate = dailyWorkflow.jobs.merge.steps.find(step => step.name === "Fail incomplete merged report for workflow retry");
+  const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
+  await Promise.all([null, "{not-json"].map(async (contents) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-merge-invalid-"));
+    try {
+      const input = path.join(dir, "result.json");
       if (contents !== null) fs.writeFileSync(input, contents);
       const run = (gate?.run || ":").replaceAll("output/rentcars-results-latest.json", `"${input.replaceAll("\\", "/")}"`);
-      const result = spawnSync(bash, ["-eo", "pipefail", "-c", run], { cwd: ROOT, encoding: "utf8" });
+      const result = await execFileAsync(bash, ["-eo", "pipefail", "-c", run], { cwd: ROOT });
       assert.notEqual(result.status, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  }));
 });

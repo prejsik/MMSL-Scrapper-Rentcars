@@ -127,11 +127,25 @@ test("HTML shares a transmission cell only when both text and highlighting match
   assert.match(html, /<td class="view-cell"><span class="offer-view offer-view-both rank-cell">Top 1<\/span><\/td>/);
 });
 
+let sharedBrowserPromise = null;
+function getSharedBrowser() {
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = chromium.launch();
+  }
+  return sharedBrowserPromise;
+}
+test.after(async () => {
+  if (!sharedBrowserPromise) return;
+  const browser = await sharedBrowserPromise.catch(() => null);
+  await browser?.close?.().catch(() => {});
+});
+
 test("HTML reserves space only for visible rows on small screens and renders print normally", async (t) => {
   if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const browser = await getSharedBrowser();
+  const context = await browser.newContext({ offline: true, viewport: { width: 390, height: 844 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   await page.setContent(buildHtmlReport(payload(Array(20).fill(input))));
   const rows = page.locator("tbody tr:not([hidden])");
@@ -164,11 +178,73 @@ test("HTML reserves space only for visible rows on small screens and renders pri
   assert.equal(await visibility(), "visible");
 });
 
-test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
+test("HTML applies restored filters immediately and rechecks hidden rows when filters change", async (t) => {
   if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
   const browser = await chromium.launch();
   t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const page = await browser.newPage({ offline: true });
+  const input = scenario([["MM Cars Rental", 100], ["Other", 180]], true, {
+    expected_locations: [location, "Centrum"]
+  });
+  input.results[0].transmission = "manual";
+  const later = { ...input, start_date: "2026-09-28" };
+  const html = buildHtmlReport(payload([input, later, { ...later, rental_days: 3 }]));
+  // Simulate restored form values before the report script runs.
+  await page.setContent(html.replace("<script>", `<script>
+    document.querySelector("#filter-date").value = "${input.start_date}";
+    document.querySelector("#filter-transmission").value = "automatic";
+    document.querySelector("#filter-duration input[value='2']").checked = true;
+    document.querySelector("#filter-state input[value='missing']").checked = true;
+    document.querySelector("#filter-top1 input[value='high']").checked = true;
+  </script><script>`));
+  const check = async (counts) => {
+    const actual = await page.locator(".scenario").evaluateAll((sections) => sections.map((section) => [
+      section.hidden, section.querySelectorAll("tbody tr:not([hidden])").length,
+      section.style.getPropertyValue("--visible-rows")
+    ]));
+    assert.deepEqual(actual, counts.map((count) => [count === 0, count, String(count)]));
+  };
+  const toggle = (id, value) => page.locator(`#filter-${id} input[value="${value}"]`).evaluate((box) => box.click());
+  await check([1, 0, 0]);
+  // Reapplying the same filters should not rewrite visibility or the transmission mode.
+  const writes = await page.evaluate(() => {
+    const observer = new MutationObserver(() => {});
+    observer.observe(document.body, { subtree: true, attributeFilter: ["hidden", "data-offer-view"] });
+    document.querySelector("#filter-date").dispatchEvent(new Event("input"));
+    const count = observer.takeRecords().length;
+    observer.disconnect();
+    return count;
+  });
+  assert.equal(writes, 0);
+  await page.fill("#filter-date", later.start_date);
+  await check([0, 1, 0]);
+  await page.selectOption("#filter-transmission", "all");
+  await check([0, 0, 0]);
+  await toggle("state", "top1-gap-30");
+  await check([0, 0, 0]);
+  await toggle("top1", "normal");
+  await check([0, 1, 0]);
+  await toggle("state", "top1-gap-30");
+  await check([0, 0, 0]);
+  await page.selectOption("#filter-transmission", "automatic");
+  await check([0, 1, 0]);
+  await toggle("duration", "3");
+  await page.fill("#filter-date", "");
+  await check([1, 1, 1]);
+  await toggle("state", "unknown");
+  await page.selectOption("#filter-location-type", "all");
+  await check([2, 2, 2]);
+  await toggle("location", "Centrum");
+  await check([1, 1, 1]);
+  assert.deepEqual(await page.locator("tbody tr:not([hidden]) .location").allTextContents(), Array(3).fill("Centrum"));
+});
+
+test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
+  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
+  const browser = await getSharedBrowser();
+  const context = await browser.newContext({ offline: true, viewport: { width: 390, height: 844 } });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   const later = { ...input, start_date: "2026-09-28" };
   await page.setContent(buildHtmlReport(payload([...Array(30).fill(input), later])));
