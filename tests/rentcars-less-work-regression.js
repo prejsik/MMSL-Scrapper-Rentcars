@@ -5,6 +5,7 @@ const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
+const { openTestPage } = require("./helpers/sharedBrowser");
 const { RentCarsScraper } = require("../src/rentcars/scraper");
 
 function scraper(config = {}) {
@@ -34,10 +35,8 @@ test("only a settled page without cookie candidates skips the ordered scan", asy
 });
 
 test("cookie checks preserve priority, accessible names and retries for late buttons", async (t) => {
-  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await openTestPage(t, { offline: true });
+  if (!page) return;
   const subject = scraper();
   await page.goto("data:text/html,<body></body>");
   await page.waitForTimeout(500);

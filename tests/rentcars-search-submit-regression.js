@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
+const { openTestPage } = require("./helpers/sharedBrowser");
 const { RentCarsScraper, shouldRetryLocationOutcome } = require("../src/rentcars/scraper");
 
 function searchPage(t, { buttonAfter = 0, resultAfter = 0, clickError = null, validation = false } = {}) {
@@ -69,10 +70,8 @@ test("search still rejects invalid pickup and actually missing controls", async 
 });
 
 test("fast search keeps both initialization waits and skips only an uneventful final check", async (t) => {
-  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await openTestPage(t, { offline: true });
+  if (!page) return;
   const scraper = new RentCarsScraper({
     baseUrl: "https://rentcars.pl", speedMode: "fast", timeoutMs: 5000,
     pickupDate: "2027-01-03", dropoffDate: "2027-01-05", pickupTime: "10:00", dropoffTime: "10:00"

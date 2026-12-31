@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { chromium } = require("playwright");
+const { openTestPage } = require("./helpers/sharedBrowser");
 
 const { RentCarsScraper } = require("../src/rentcars/scraper");
 const { loadConfig } = require("../src/rentcars/config");
@@ -38,10 +39,8 @@ const target = {
 };
 
 test("location IDs skip label searches and missing IDs keep the city fallback order", async (t) => {
-  if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await openTestPage(t, { offline: true });
+  if (!page) return;
   page.waitForTimeout = async () => {};
   const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", pickupTime: "10:00", dropoffTime: "10:00" });
   const fields = (prefix) => `

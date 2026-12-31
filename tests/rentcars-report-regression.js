@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { existsSync } = require("node:fs");
 const { chromium } = require("playwright");
+const { openTestPage } = require("./helpers/sharedBrowser");
 const { buildDetailRows, buildWorkbook } = require("../src/rentcars/reportXlsx");
 const { buildHtmlReport } = require("../src/rentcars/reportHtml");
 
@@ -128,10 +129,8 @@ test("HTML shares a transmission cell only when both text and highlighting match
 });
 
 test("HTML reserves space only for visible rows on small screens and renders print normally", async (t) => {
-  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const page = await openTestPage(t, { offline: true, viewport: { width: 390, height: 844 } });
+  if (!page) return;
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   await page.setContent(buildHtmlReport(payload(Array(20).fill(input))));
   const rows = page.locator("tbody tr:not([hidden])");
@@ -165,10 +164,8 @@ test("HTML reserves space only for visible rows on small screens and renders pri
 });
 
 test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
-  if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true, viewport: { width: 390, height: 844 } });
+  const page = await openTestPage(t, { offline: true, viewport: { width: 390, height: 844 } });
+  if (!page) return;
   const input = scenario([["Other", 100]], true, { expected_locations: [location, "Centrum"] });
   const later = { ...input, start_date: "2026-09-28" };
   await page.setContent(buildHtmlReport(payload([...Array(30).fill(input), later])));
