@@ -14,6 +14,7 @@ const {
 const { locationCatalog, normalizeLocationKey } = require("./locations");
 
 const COOKIE_BUTTON_PATTERNS = [
+  /accept all cookies/i,
   /akceptuj wszystkie/i,
   /akceptuj/i,
   /zgadzam/i,
@@ -26,6 +27,7 @@ const COOKIE_BUTTON_PATTERNS = [
   /continue/i,
   /understand/i
 ];
+const ANY_COOKIE_BUTTON = new RegExp(COOKIE_BUTTON_PATTERNS.map((pattern) => pattern.source).join("|"), "i");
 
 const SEARCH_BUTTON_PATTERNS = [/^szukaj$/i, /sprawd(?:z|\u017a) cen(?:e|\u0119)/i, /search now/i, /^search$/i, /show cars/i, /find cars/i];
 const PICKUP_VALIDATION_ERROR_PATTERN = /punkt odbioru|pick-?up location/i;
@@ -573,6 +575,28 @@ class RentCarsScraper {
       "[data-testid='cookie-accept-all']"
     ];
 
+    const retryIntervalMs = 500;
+    try {
+      // Keep the original scan during the first retry interval while a banner may still be loading.
+      const settled = await page.evaluate((interval) => {
+        const [navigation] = performance.getEntriesByType("navigation");
+        const loadedAt = navigation?.domContentLoadedEventStart;
+        return loadedAt > 0 && performance.now() - loadedAt >= interval;
+      }, retryIntervalMs);
+      if (settled) {
+        // A hidden candidate can become visible. Only a definite absence skips the ordered checks.
+        const candidates = page.locator([...selectors, "#onetrust-banner-sdk"].join(","))
+          .or(page.getByText(/consent to cookies/i))
+          .or(page.getByRole("button", { name: ANY_COOKIE_BUTTON }))
+          .or(page.getByRole("button", { name: ANY_COOKIE_BUTTON, includeHidden: true }));
+        if (await candidates.count() === 0) {
+          return;
+        }
+      }
+    } catch {
+      // A failed probe says nothing about whether a banner is present.
+    }
+
     const deadline = Date.now() + 15000;
     while (Date.now() < deadline) {
       for (const selector of selectors) {
@@ -592,10 +616,7 @@ class RentCarsScraper {
         }
       }
 
-      for (const pattern of [
-        /accept all cookies/i,
-        ...COOKIE_BUTTON_PATTERNS
-      ]) {
+      for (const pattern of COOKIE_BUTTON_PATTERNS) {
         const button = page.getByRole("button", { name: pattern }).first();
         if (await button.isVisible().catch(() => false)) {
           await button.click({ timeout: 3000, force: true }).catch(() => {});
@@ -617,7 +638,7 @@ class RentCarsScraper {
         return;
       }
 
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(retryIntervalMs);
     }
   }
 
