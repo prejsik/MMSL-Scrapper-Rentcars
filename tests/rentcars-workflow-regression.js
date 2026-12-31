@@ -749,6 +749,12 @@ test("smoke validation accepts a complete zero-error result", () => {
 test("smoke workflow runs npm test on push without hitting RentCars.pl from GitHub Actions", () => {
   const smoke = workflow(".github/workflows/rentcars-smoke.yml");
   const steps = smoke.jobs.smoke.steps;
+  assert.equal(smoke.concurrency?.["cancel-in-progress"], true);
+  assert.ok(steps.some((step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.cache/ms-playwright"));
+  const binaryInstall = steps.find((step) => step.run === "npx playwright install chromium");
+  assert.ok(binaryInstall);
+  assert.match(String(binaryInstall.if || ""), /cache-hit != 'true'/);
+  assert.ok(steps.some((step) => step.run === "npx playwright install-deps chromium"));
   assert.ok(steps.some((step) => step.run === "npm test"));
   assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
 });
