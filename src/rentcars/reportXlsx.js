@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 const ExcelJS = require("exceljs");
-const { isTargetIncomplete } = require("./utils");
+const { indexReportScenario } = require("./utils");
 
 const MM_PROVIDER = "mm cars rental";
 const NEAR_NEXT_THRESHOLD_PLN = 10;
@@ -85,13 +85,11 @@ function scenarioSortOrders(rootPayload, scenario) {
   return [...new Set(values.filter(Boolean))];
 }
 
-function rankedOffersForTarget(scenario, location, sortOrder) {
+function rankedOffersForTarget(offers, rentalDays) {
   const byProvider = new Map();
-  for (const offer of Array.isArray(scenario?.results) ? scenario.results : []) {
-    const offerLocation = String(offer.pickup_location || offer.location || "").trim();
-    const offerSortOrder = offer.sort_order || "suggested";
-    const price = dailyPrice(offer, scenario.rental_days);
-    if (offerLocation !== location || offerSortOrder !== sortOrder || price == null) {
+  for (const offer of offers) {
+    const price = dailyPrice(offer, rentalDays);
+    if (price == null) {
       continue;
     }
 
@@ -112,13 +110,15 @@ function rankedOffersForTarget(scenario, location, sortOrder) {
 function buildDetailRows(payload) {
   const rows = [];
   for (const scenario of Array.isArray(payload?.scenarios) ? payload.scenarios : []) {
-    for (const location of scenarioLocations(scenario)) {
-      for (const sortOrder of scenarioSortOrders(payload, scenario)) {
-        const offers = rankedOffersForTarget(scenario, location, sortOrder);
-        const error = (scenario.errors || []).find((item) => {
-          const sameLocation = String(item.location || "") === location;
-          return sameLocation && (!item.sort_order || item.sort_order === sortOrder);
-        });
+    const locations = scenarioLocations(scenario);
+    if (!locations.length) continue;
+    const { offersFor, isTargetIncomplete } = indexReportScenario(scenario, (name) => name.trim());
+    const errors = Map.groupBy(scenario.errors || [], (item) => String(item.location || ""));
+    const sortOrders = scenarioSortOrders(payload, scenario);
+    for (const location of locations) {
+      for (const sortOrder of sortOrders) {
+        const offers = rankedOffersForTarget(offersFor(location, sortOrder), scenario.rental_days);
+        const error = errors.get(location)?.find((item) => !item.sort_order || item.sort_order === sortOrder);
         const mmIndex = offers.findIndex((offer) => isMmProvider(offer.provider_name));
         const mmOffer = mmIndex >= 0 ? offers[mmIndex] : null;
         const mmRank = mmIndex >= 0 ? mmIndex + 1 : null;
@@ -130,7 +130,7 @@ function buildDetailRows(payload) {
         const gapToNext = mmIndex > 0 ? mmOffer.daily_price - higherOffer.daily_price : null;
         const roomIfTop1 = mmIndex === 0 && top2 ? top2.daily_price - mmOffer.daily_price : null;
         const mmStatus = mmOffer ? "present"
-          : !offers.length || isTargetIncomplete(scenario, location, sortOrder) ? "unknown" : "missing";
+          : !offers.length || isTargetIncomplete(location, sortOrder) ? "unknown" : "missing";
 
         rows.push({
           start_date: dateCell(scenario.start_date || scenario.start_day_label || scenario.pickup_date),
