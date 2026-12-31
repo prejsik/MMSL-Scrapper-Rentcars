@@ -142,6 +142,13 @@ test("HTML reserves space only for visible rows on small screens and renders pri
   assert.equal(await visibility(), "auto");
   await page.emulateMedia({ media: "print" });
   assert.equal(await visibility(), "visible");
+
+  await page.emulateMedia({ media: "screen" });
+  assert.equal(await visibility(), "auto");
+  await page.locator("style").evaluate((style) => {
+    style.textContent = style.textContent.replace("(overflow-anchor: auto)", "(unsupported-anchor: auto)");
+  });
+  assert.equal(await visibility(), "visible");
 });
 
 test("mobile filters drop cached grid heights and keep the last matching rows ready", async (t) => {
