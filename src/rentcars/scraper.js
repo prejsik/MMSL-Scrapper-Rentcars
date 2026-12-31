@@ -422,7 +422,7 @@ class RentCarsScraper {
       await this.fillSearchForm(page, target);
       await this.submitSearch(page, assertPageAccess);
       assertPageAccess();
-      await this.waitForResults(page);
+      await this.waitForResults(page, assertPageAccess);
       if (this.prefersAutomaticTransmission()) {
         responseCollector.clear();
         if (await this.applyAutomaticTransmissionFilter(page)) {
@@ -1281,8 +1281,9 @@ class RentCarsScraper {
     throw new Error("Could not find the RentCars.pl search button.");
   }
 
-  async waitForResults(page) {
+  async waitForResults(page, assertPageAccess) {
     await page.waitForLoadState("domcontentloaded", { timeout: this.config.timeoutMs }).catch(() => {});
+    assertPageAccess?.();
     const speedMode = normalizeSpeedMode(this.config.speedMode);
     const networkIdleTimeoutMs = speedMode === "turbo" ? 2_500 : speedMode === "fast" ? 5_000 : 15_000;
     const maxAttempts = speedMode === "turbo" ? 10 : speedMode === "fast" ? 20 : 30;
@@ -1291,18 +1292,23 @@ class RentCarsScraper {
     const finalSettleMs = speedMode === "turbo" ? 500 : speedMode === "fast" ? 1000 : 3000;
 
     await page.waitForLoadState("networkidle", { timeout: networkIdleTimeoutMs }).catch(() => {});
-    await this.waitForLoadingScreenToFinish(page);
+    assertPageAccess?.();
+    await this.waitForLoadingScreenToFinish(page, assertPageAccess);
 
     const realResult = page.locator(".car-search-result-item").first();
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      assertPageAccess?.();
       if (await realResult.isVisible().catch(() => false)) {
         await page.waitForTimeout(visibleSettleMs);
+        assertPageAccess?.();
         return;
       }
       await page.waitForTimeout(pollMs);
     }
 
+    assertPageAccess?.();
     await page.waitForTimeout(finalSettleMs);
+    assertPageAccess?.();
   }
 
   /** Waits for offers from network responses, unless the results are already on the page (the usual case). */
@@ -1459,7 +1465,7 @@ class RentCarsScraper {
         return coverage();
       }
 
-      await this.waitForResults(page);
+      await this.waitForResults(page, assertPageAccess);
       const hasNewResultEvidence = await this.waitForAdditionalResultEvidence(
         page,
         collector,
@@ -1639,7 +1645,7 @@ class RentCarsScraper {
     return await sortBySignal.isVisible().catch(() => false);
   }
 
-  async waitForLoadingScreenToFinish(page) {
+  async waitForLoadingScreenToFinish(page, assertPageAccess) {
     const loadingText = page.getByText(/Searching 1,000\+ car rental brands|wyszukiwanie|szukamy/i).first();
     if (!(await loadingText.isVisible().catch(() => false))) {
       return;
@@ -1651,11 +1657,13 @@ class RentCarsScraper {
     const pollMs = speedMode === "turbo" ? 300 : speedMode === "fast" ? 500 : 1000;
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
+      assertPageAccess?.();
       const stillVisible = await loadingText.isVisible().catch(() => false);
       if (!stillVisible) {
         return;
       }
       await page.waitForLoadState("networkidle", { timeout: networkIdleTimeoutMs }).catch(() => {});
+      assertPageAccess?.();
       await page.waitForTimeout(pollMs);
     }
   }
