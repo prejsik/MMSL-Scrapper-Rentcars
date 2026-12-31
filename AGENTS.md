@@ -13,7 +13,8 @@ Projekt MMSL (MM Cars Rental): kontekst firmy, systemy i decyzje przekrojowe w `
 
 ## Testy
 
-- Lokalnie: `npm test`.
+- Lokalnie: `npm test` (pełny pakiet przed PR i scaleniem); w szybkiej pętli iteracyjnej przy zmianach czystej logiki JS można używać `npm run test:fast` (pomija testy uruchamiające Chromium i ciężkie pętle workflow).
+- W osobnym worktree nie uruchamiaj `npm ci` — wystarczy `NODE_PATH=/home/ubuntu/projects/rentcars-tool/node_modules` albo symlink do `node_modules`.
 - „RentCars push smoke” startuje dopiero po scaleniu do `main` (uruchamia `npm test` bez ruchu do RentCars.pl z Azure), więc PR nie ma testów na GitHubie i o scaleniu decyduje `npm test` uruchomiony lokalnie; podaj jego wynik w opisie PR. Po scaleniu sprawdź wynik smoke: `gh run list -w "RentCars push smoke" -L 1`.
 
 ## Publiczne repo
