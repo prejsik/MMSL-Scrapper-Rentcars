@@ -33,11 +33,25 @@ test("only a settled page without cookie candidates skips the ordered scan", asy
   assert.equal(banner.mock.callCount(), 2, "an inconclusive probe must not skip the scan");
 });
 
+let sharedBrowserPromise = null;
+function getSharedBrowser() {
+  if (!sharedBrowserPromise) {
+    sharedBrowserPromise = chromium.launch(scraper().resolveLaunchOptions());
+  }
+  return sharedBrowserPromise;
+}
+test.after(async () => {
+  if (!sharedBrowserPromise) return;
+  const browser = await sharedBrowserPromise.catch(() => null);
+  await browser?.close?.().catch(() => {});
+});
+
 test("cookie checks preserve priority, accessible names and retries for late buttons", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const browser = await getSharedBrowser();
+  const context = await browser.newContext({ offline: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const subject = scraper();
   await page.goto("data:text/html,<body></body>");
   await page.waitForTimeout(500);
@@ -96,9 +110,9 @@ test("fast mode reuses cached scripts between checks and never requests images o
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(() => server.close());
   const subject = scraper({ baseUrl: `http://127.0.0.1:${server.address().port}/` });
-  const browser = await chromium.launch(subject.resolveLaunchOptions());
-  t.after(() => browser.close());
+  const browser = await getSharedBrowser();
   const context = await subject.createBrowserContext(browser);
+  t.after(() => context.close());
   for (let check = 0; check < 3; check += 1) {
     const page = await context.newPage();
     await subject.blockUnneededRequests(context, page);
