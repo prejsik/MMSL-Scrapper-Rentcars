@@ -3,7 +3,8 @@
 const path = require("path");
 const { loadConfig, printHelp: printConfigHelp } = require("./config");
 const { RentCarsScraper } = require("./scraper");
-const { dailyPrice, normalizeWhitespace, writeTextFile } = require("./utils");
+const { dailyPrice, normalizeWhitespace } = require("./utils");
+const { createSnapshotWriter } = require("./snapshots");
 const { expectedAirportCount } = require("./locations");
 
 const ACCESS_DENIED_EXIT_CODE = 21;
@@ -413,19 +414,6 @@ function formatOffer(offer) {
   return `${displayName} | ${priceText}`.trim();
 }
 
-function writePayloadSnapshot(runner, payload, jsonOnly) {
-  if (!runner.savePath) {
-    return;
-  }
-
-  const targetPath = path.resolve(runner.savePath);
-  writeTextFile(targetPath, `${JSON.stringify(payload, null, 2)}\n`);
-  if (!jsonOnly) {
-    const partialLabel = payload.is_partial ? "partial " : "";
-    console.log(`Saved ${partialLabel}JSON to ${targetPath}`);
-  }
-}
-
 function formatProgressDuration(milliseconds) {
   const totalSeconds = Math.max(0, Math.round(Number(milliseconds) / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -455,6 +443,15 @@ async function main() {
     return;
   }
 
+  const snapshots = createSnapshotWriter(runner);
+  try {
+    await runScenarios({ config, runner, snapshots, startedAt, startedAtMs });
+  } finally {
+    snapshots.close();
+  }
+}
+
+async function runScenarios({ config, runner, snapshots, startedAt, startedAtMs }) {
   const scenarios = [];
   const expectedScenarioCount = config.pickupDateOptions.length * config.durationDays.length;
   const expectedCheckCount = expectedScenarioCount
@@ -499,7 +496,7 @@ async function main() {
         if (!runner.jsonOnly) {
           console.log(progressLine(scenarios.length, expectedScenarioCount, Date.now() - startedAtMs));
         }
-        writePayloadSnapshot(runner, buildRootPayload({
+        snapshots.progress(buildRootPayload({
           config,
           scenarios,
           startedAt,
@@ -507,7 +504,7 @@ async function main() {
           accessDenied: accessDenied === true,
           expectedScenarioCount,
           expectedCheckCount
-        }), runner.jsonOnly);
+        }));
 
         if (!runner.jsonOnly) {
           printScenarioTable(scenarioPayload, config.locations);
@@ -537,11 +534,9 @@ async function main() {
     expectedCheckCount
   });
 
-  if (runner.jsonOnly) {
-    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-  }
-
-  writePayloadSnapshot(runner, payload, runner.jsonOnly);
+  const formatted = runner.jsonOnly ? `${JSON.stringify(payload, null, 2)}\n` : undefined;
+  if (runner.jsonOnly) process.stdout.write(formatted);
+  snapshots.final(payload, formatted);
 
   const hasResults = scenarios.some((scenario) => scenario.results.length > 0);
   if (runDenied) {
@@ -553,7 +548,8 @@ async function main() {
 
 if (require.main === module) {
   main().then(() => {
-    process.exit(process.exitCode || 0);
+    // Wait for pending output, including large --json writes to a pipe.
+    process.stdout.write("", () => process.exit(process.exitCode || 0));
   }).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
