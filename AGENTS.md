@@ -1,6 +1,6 @@
 # Zasady dla agentów (Codex i Claude Code)
 
-Ten plik czytają oba narzędzia; `CLAUDE.md` tylko go importuje. Repozytorium jest publiczne. To jedyne aktualne źródło RentCars; kopia w repo `discovercars-tool` jest nieaktualna.
+Ten plik czytają oba narzędzia; `CLAUDE.md` tylko go importuje. Repozytorium jest publiczne. To jedyne źródło RentCars.
 
 Projekt MMSL (MM Cars Rental): kontekst firmy, systemy i decyzje przekrojowe w `~/.agents/docs/mmsl.md`.
 
