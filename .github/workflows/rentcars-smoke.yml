@@ -51,8 +51,14 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
 
-      - name: Install Playwright Chromium system dependencies
-        run: npx playwright install-deps chromium
+      # The runner image already ships every library Chromium links to, so apt (14-30 s) runs only if one is missing.
+      - name: Install missing Chromium system dependencies
+        shell: bash
+        run: |
+          mapfile -t browsers < <(find ~/.cache/ms-playwright -type f \( -name chrome -o -name chrome-headless-shell \))
+          if (( ${#browsers[@]} == 0 )) || ! libraries=$(ldd "${browsers[@]}") || grep 'not found' <<< "$libraries"; then
+            npx playwright install-deps chromium
+          fi
 
       - name: Run RentCars tests
         run: npm test
