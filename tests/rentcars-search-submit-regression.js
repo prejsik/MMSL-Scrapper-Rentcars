@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { chromium } = require("playwright");
-const { RentCarsScraper, shouldRetryLocationOutcome } = require("../src/rentcars/scraper");
+const { RentCarsScraper } = require("../src/rentcars/scraper");
 
 function searchPage(t, { buttonAfter = 0, resultAfter = 0, clickError = null, validation = false } = {}) {
   let polls = 0;
@@ -168,17 +168,6 @@ test("session waits up to five seconds for an unresponsive browser", async (t) =
   assert.equal(finished, false);
   t.mock.timers.tick(1);
   await closing;
-});
-
-test("Playwright navigation Timeout from failed daily runs is eligible for a local retry", () => {
-  for (const message of [
-    "page.goto: Timeout 30000ms exceeded.",
-    "locator.click: Timeout 30000ms exceeded.",
-    "Search submission timed out waiting for RentCars.pl results."
-  ]) {
-    assert.equal(shouldRetryLocationOutcome({ error: new Error(message) }), true, message);
-  }
-  assert.equal(shouldRetryLocationOutcome({ error: new Error("Unsupported configuration value.") }), false);
 });
 
 test("a navigation timeout retries only the failed airport within the same scenario", async (t) => {

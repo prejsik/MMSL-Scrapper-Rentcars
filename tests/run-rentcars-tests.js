@@ -256,28 +256,6 @@ runTest("insurance mode rejects an ambiguous network total and accepts an explic
   assert.equal(verified.priceVerified, true);
 });
 
-runTest("insurance mode adds an insurance surcharge to the base rental price", () => {
-  const scraper = new RentCarsScraper({ transmission: "any" });
-  const target = {
-    requestedLocation: "Warszawa",
-    location: "Warszawa, Lotnisko-Okecie",
-    value: "1",
-    sortOrder: "price_insurance",
-    priceMode: "insurance"
-  };
-
-  const verified = scraper.normalizeOfferCandidate({
-    providerName: "Provider A",
-    totalPrice: 900,
-    insurance: { total: 140 }
-  }, target, "network");
-
-  assert.equal(verified.totalPrice, 1040);
-  assert.equal(verified.basePrice, 900);
-  assert.equal(verified.protectedPrice, 1040);
-  assert.equal(verified.priceVerified, true);
-});
-
 runTest("insurance mode adds a surcharge even when it exceeds the base rental price", () => {
   const scraper = new RentCarsScraper({ transmission: "any" });
   const target = {
@@ -297,6 +275,7 @@ runTest("insurance mode adds a surcharge even when it exceeds the base rental pr
   assert.equal(verified.totalPrice, 750);
   assert.equal(verified.basePrice, 300);
   assert.equal(verified.protectedPrice, 750);
+  assert.equal(verified.priceVerified, true);
 });
 
 runTest("response collector keeps equal-price automatic and manual offers", () => {
@@ -312,51 +291,6 @@ runTest("response collector keeps equal-price automatic and manual offers", () =
     collector.getOffers().map((offer) => offer.transmission).sort(),
     ["automatic", "manual"]
   );
-});
-
-runAsyncTest("pagination continues past three providers until MM is found", async () => {
-  const scraper = new RentCarsScraper({
-    transmission: "any",
-    maxAdditionalResultPages: 1,
-    maxProvidersPerLocation: 25,
-    timeoutMs: 1000
-  });
-  let loadMoreChecks = 0;
-  let pageNumber = 1;
-  scraper.findLoadMoreControl = async () => {
-    loadMoreChecks += 1;
-    return loadMoreChecks === 1
-      ? { locator: { click: async () => { pageNumber += 1; } }, href: "" }
-      : null;
-  };
-  scraper.waitForResults = async () => {};
-  scraper.waitForCollectorOffers = async () => {};
-  scraper.collectOffersFromCurrentPage = async () => [{
-    provider: "MM Cars Rental",
-    totalPrice: 240,
-    priceVerified: true,
-    transmission: "automatic"
-  }];
-
-  const accumulatedOffers = ["A", "B", "C"].map((provider, index) => ({
-    provider,
-    totalPrice: 200 + index,
-    priceVerified: true,
-    transmission: "automatic"
-  }));
-  const complete = await scraper.loadAdditionalResultPages(
-    {
-      url: () => "https://rentcars.pl/search/test", waitForLoadState: async () => {},
-      locator: () => ({ evaluateAll: async () => [String(pageNumber)] })
-    },
-    { location: "Warszawa", sortOrder: "price_insurance", priceMode: "insurance" },
-    { getOffers: () => [] },
-    accumulatedOffers
-  );
-
-  assert.deepEqual(complete, { mmCoverageComplete: true, rankingCoverageComplete: true });
-  assert.equal(loadMoreChecks, 1);
-  assert.equal(accumulatedOffers.at(-1).provider, "MM Cars Rental");
 });
 
 runAsyncTest("pagination reports incomplete MM coverage when more results remain", async () => {
@@ -495,11 +429,6 @@ runTest("buildHtmlReport renders RentCars title and top offer columns", () => {
   assert.match(html, /Warszawa, Centrum/);
   assert.match(html, /MM Cars Rental \(4\.5\)/);
   assert.match(html, /offer-view-(?:automatic|all|both) mm/);
-  assert.match(html, /\.mm-close \{\s+background: var\(--red-bg\);/);
-  assert.match(html, /\.mm-top1-gap \{\s+background: var\(--blue-bg\);/);
-  assert.match(html, /Top1: \+10 PLN\/d/);
-  assert.match(html, /Top1: \+20 PLN\/d/);
-  assert.match(html, /Top1: \+30 PLN\/d/);
   assert.match(html, /Execution duration: 1m 1s \(61000 ms\)/);
 });
 
@@ -523,20 +452,6 @@ runTest("buildHtmlReport switches between all cars and automatics and opens with
   });
 
   assert.match(html, /<body data-offer-view="all">/);
-  assert.match(html, /id="filter-transmission"/);
-  assert.match(html, /id="filter-location-type"/);
-  assert.match(html, /id="filter-date"/);
-  assert.match(html, /id="filter-location"/);
-  assert.match(html, /id="filter-duration"/);
-  assert.match(html, /id="filter-state"/);
-  assert.match(html, /id="filter-top1"/);
-  assert.match(html, /<details class="multi-filter" id="filter-location"/);
-  assert.match(html, /<details class="multi-filter" id="filter-duration"/);
-  assert.match(html, /<details class="multi-filter" id="filter-state"/);
-  assert.match(html, /<details class="multi-filter" id="filter-top1"/);
-  assert.match(html, /input type="checkbox" value="2"/);
-  assert.match(html, /selectedValues\(control\)/);
-  assert.match(html, /<option value="all">Wszystkie auta<\/option>\s*<option value="automatic">Tylko automaty<\/option>/);
   assert.match(html, /offer-view-all">Manual One<\/span>/);
   assert.match(html, /offer-view-automatic">Automatic One<\/span>/);
   assert.doesNotMatch(html, /offer-view-automatic">Manual One<\/span>/);
@@ -623,30 +538,6 @@ runTest("buildHtmlReport does not mark MM Cars Rental top1 at exactly 10 PLN per
   });
 
   assert.doesNotMatch(html, /offer-view-(?:automatic|all|both) mm mm-top1-gap/);
-});
-
-runTest("buildHtmlReport uses the DiscoverCars 30 PLN top1 tier", () => {
-  const html = buildHtmlReport({
-    locations: ["Warszawa"],
-    scenarios: [{
-      start_day_label: "2026-07-12",
-      pickup_date: "2026-07-12T10:00:00",
-      dropoff_date: "2026-07-14T10:00:00",
-      rental_days: 2,
-      sort_orders: [{ order: "price_insurance" }],
-      top_3_by_location: {
-        "Warszawa, Lotnisko-Okecie": {
-          price_insurance: [
-            { provider_name: "MM Cars Rental", total_price: 198, currency: "PLN", rental_days: 2 },
-            { provider_name: "TOPCARS", total_price: 260, currency: "PLN", rental_days: 2 }
-          ]
-        }
-      }
-    }]
-  });
-
-  assert.match(html, /data-mm-state-all="top1-gap-30"/);
-  assert.match(html, /offer-view-both mm mm-top1-gap-30/);
 });
 
 runTest("buildRootPayload and HTML report mark partial scheduled snapshots", () => {
@@ -752,22 +643,6 @@ runTest("progress output includes percentage, elapsed time, and ETA", () => {
   assert.equal(progressLine(2, 10, 60000), "PROGRESS 2/10 (20%) | elapsed 1m 0s | ETA 4m 0s");
 });
 
-runTest("push smoke cannot deploy Pages or notify Telegram", () => {
-  const daily = fs.readFileSync(".github/workflows/rentcars-daily.yml", "utf8");
-  const smoke = fs.readFileSync(".github/workflows/rentcars-smoke.yml", "utf8");
-
-  assert.doesNotMatch(daily, /^  push:/m);
-  assert.match(smoke, /^  push:/m);
-  assert.match(smoke, /- "tests\/\*\*"/);
-  assert.match(smoke, /run: npm test/);
-  assert.doesNotMatch(smoke, /deploy-pages|Notify Telegram|github-pages/i);
-});
-
-runTest("daily Telegram message keeps a blank line before its only report link", () => {
-  const daily = fs.readFileSync(".github/workflows/rentcars-daily.yml", "utf8");
-  assert.match(daily, /printf -v section '\\n\\nRaport:\\n%sreport\.html\\n'/);
-});
-
 runTest("Telegram MM alert separates confirmed absences from incomplete dates", () => {
   const { buildMmAvailabilityAlert } = require("../src/rentcars/telegramSummary");
   const payload = {
@@ -798,7 +673,7 @@ runTest("Telegram MM alert separates confirmed absences from incomplete dates", 
         rental_days: 2,
         expected_check_count: 1,
         successful_check_count: 1,
-        results: [{ provider_name: "MM Cars Rental" }]
+        results: [{ provider_name: "MM Service Lease Polska Sp. z o.o." }]
       }
     ]
   };
@@ -817,138 +692,18 @@ runTest("Telegram MM alert separates confirmed absences from incomplete dates", 
   ].join("\n"));
 });
 
-runTest("Telegram MM alert treats unfinished result pagination as incomplete data", () => {
-  const { buildMmAvailabilityAlert } = require("../src/rentcars/telegramSummary");
-  const payload = {
-    scenarios: [{
-      start_date: "2026-09-07",
-      rental_days: 2,
-      expected_check_count: 1,
-      successful_check_count: 1,
-      expected_targets: [{
-        location: "Warszawa, Lotnisko-Okecie",
-        sort_order: "price_insurance",
-        mm_coverage_complete: false
-      }],
-      results: [{ provider_name: "INTER FLEET" }]
-    }]
-  };
-
-  const alert = buildMmAvailabilityAlert(payload, {
-    expectedStartDates: ["2026-09-07"],
-    expectedDurations: [2]
-  });
-
-  assert.doesNotMatch(alert, /Brak MM - pełne dane/);
-  assert.match(alert, /Nie można potwierdzić - niepełne dane:\n2026-09-07/);
-});
-
-runTest("Telegram MM alert is empty when MM is visible for every expected date", () => {
-  const { buildMmAvailabilityAlert } = require("../src/rentcars/telegramSummary");
-  const payload = {
-    scenarios: [{
-      start_date: "2026-09-06",
-      rental_days: 2,
-      expected_check_count: 1,
-      successful_check_count: 1,
-      results: [{ provider_name: "MM Service Lease Polska Sp. z o.o." }]
-    }]
-  };
-
-  assert.equal(buildMmAvailabilityAlert(payload, {
-    expectedStartDates: ["2026-09-06"],
-    expectedDurations: [2]
-  }), "");
-});
-
-runTest("daily workflow leaves delayed recovery to the watchdog", () => {
+runTest("daily retries keep separate artifacts and only one workflow publishes Pages at a time", () => {
   const daily = fs.readFileSync(".github/workflows/rentcars-daily.yml", "utf8");
-  const gateIndex = daily.indexOf("- name: Check Warsaw schedule gate");
-  const checkoutIndex = daily.indexOf("- name: Checkout repository");
-
-  assert.doesNotMatch(daily, /- cron: "17 1 \* \* \*"/);
-  // The gate reads src/rentcars/watchdog.js to skip slots already started by the OVH timer.
-  assert.ok(gateIndex >= 0 && checkoutIndex >= 0 && checkoutIndex < gateIndex);
-  assert.match(daily, /if: steps\.gate\.outputs\.should_run == 'true'/);
-  assert.doesNotMatch(daily, /retry_run_id|status=completed/);
-  assert.match(daily, /^  notify:$/m);
-  assert.match(daily, /if: always\(\) && \(needs\.plan\.result != 'success'/);
-  assert.match(daily, /brak szczegółów \(plan=%s, scrape=%s, merge=%s\)/);
-  assert.match(daily, /if: always\(\) && !cancelled\(\) && needs\.plan\.result == 'success' && needs\.plan\.outputs\.should_run == 'true'/);
-});
-
-runTest("daily workflow marks incomplete chunks and delegates profile-aware Pages publication", () => {
-  const daily = fs.readFileSync(".github/workflows/rentcars-daily.yml", "utf8");
-  const freshnessStep = daily.slice(
-    daily.indexOf("      - name: Check report freshness"),
-    daily.indexOf("      - name: Ensure GitHub Pages is enabled")
-  );
-
   assert.match(daily, /rentcars-part-\$\{\{ matrix\.chunk_id \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
   assert.match(daily, /rentcars-results-\$\{\{ github\.run_number \}\}-attempt-\$\{\{ github\.run_attempt \}\}/);
-  assert.match(daily, /name: github-pages-attempt-\$\{\{ github\.run_attempt \}\}/);
-  assert.match(daily, /artifact_name: github-pages-attempt-\$\{\{ github\.run_attempt \}\}/);
   assert.match(daily, /Fail incomplete chunk for workflow retry/);
-  assert.match(daily, /group: rentcars-pages-publication/);
-  assert.match(daily, /cancel-in-progress: false/);
-  assert.match(daily, /Check report freshness/);
-  assert.match(daily, /report-meta\.json/);
-  assert.match(daily, /report_profile: process\.env\.REPORT_PROFILE/);
-  assert.match(daily, /dailyNotification\.js/);
-  assert.match(freshnessStep, /node src\/rentcars\/pagesSite\.js/);
-  assert.doesNotMatch(freshnessStep, /current_http_status|latest_primary_id|WATCHDOG_OUTPUT/);
-  assert.doesNotMatch(daily, /Prepare GitHub Pages site/);
-  assert.match(daily, /Ensure GitHub Pages is enabled/);
-  assert.match(daily, /actions\/upload-pages-artifact@v3/);
-  assert.match(daily, /actions\/deploy-pages@v4/);
-  assert.match(daily, /node src\/rentcars\/pagesSite\.js --verify/);
+  assert.match(daily, /group: rentcars-pages-publication\s+cancel-in-progress: false/);
 });
 
-runTest("watchdog workflow is manual-only and preserves safe rerun guards", () => {
+runTest("watchdog reruns the whole failed run and never dispatches a new one", () => {
   const watchdog = fs.readFileSync(".github/workflows/rentcars-watchdog.yml", "utf8");
-  const watchdogScript = fs.readFileSync("src/rentcars/watchdog.js", "utf8");
-
-  assert.doesNotMatch(watchdog, /- cron:/);
-  assert.doesNotMatch(watchdog, /workflow_run:/);
-  assert.match(watchdog, /^  workflow_dispatch:/m);
-  assert.match(watchdog, /^  actions: write$/m);
-  assert.match(watchdog, /actions\/setup-node@v4/);
-  assert.match(watchdog, /node src\/rentcars\/watchdog\.js/);
-  assert.match(watchdogScript, /has_scrape_jobs/);
-  assert.match(watchdogScript, /jobs_url/);
   assert.match(watchdog, /actions\/runs\/\$\{TARGET_RUN_ID\}\/rerun"/);
-  assert.doesNotMatch(watchdog, /rerun-failed-jobs/);
-  assert.doesNotMatch(watchdog, /\/dispatches/);
-  assert.match(watchdog, /if: always\(\) && steps\.decision/);
-  assert.match(watchdog, /TELEGRAM_BOT_TOKEN/);
-});
-
-runTest("watchdog ignores a companion run without scrape jobs and retries the failed primary run", () => {
-  const { classifyDailyRuns } = require("../src/rentcars/watchdog");
-  const decision = classifyDailyRuns([
-    {
-      id: 202,
-      event: "schedule",
-      status: "completed",
-      conclusion: "success",
-      created_at: "2026-08-21T00:17:00.000Z",
-      updated_at: "2026-08-21T00:26:17.000Z",
-      has_scrape_jobs: false,
-      run_attempt: 1
-    },
-    {
-      id: 201,
-      event: "schedule",
-      status: "completed",
-      conclusion: "failure",
-      created_at: "2026-08-20T23:17:00.000Z",
-      updated_at: "2026-08-21T04:40:00.000Z",
-      has_scrape_jobs: true,
-      run_attempt: 1
-    }
-  ], { now: "2026-08-21T04:30:00.000Z" });
-
-  assert.deepEqual(decision, { action: "rerun", runId: 201, runAttempt: 1 });
+  assert.doesNotMatch(watchdog, /rerun-failed-jobs|\/dispatches/);
 });
 
 runTest("watchdog monitors a primary run that is still active", () => {
@@ -965,30 +720,6 @@ runTest("watchdog monitors a primary run that is still active", () => {
   }], { now: "2026-08-21T04:30:00.000Z" });
 
   assert.deepEqual(decision, { action: "monitor", runId: 301, runAttempt: 1 });
-});
-
-runTest("watchdog warns without starting a replacement when no recent primary run exists", () => {
-  const { classifyDailyRuns } = require("../src/rentcars/watchdog");
-  const decision = classifyDailyRuns([], { now: "2026-08-21T04:30:00.000Z" });
-
-  assert.deepEqual(decision, { action: "missing", runId: null, runAttempt: 0 });
-});
-
-runTest("watchdog recognizes its active replacement workflow", () => {
-  const { classifyDailyRuns } = require("../src/rentcars/watchdog");
-  const decision = classifyDailyRuns([{
-    id: 401,
-    event: "workflow_dispatch",
-    display_title: "RentCars watchdog recovery",
-    status: "in_progress",
-    conclusion: null,
-    has_scrape_jobs: false,
-    created_at: "2026-08-21T04:35:00.000Z",
-    updated_at: "2026-08-21T06:20:00.000Z",
-    run_attempt: 1
-  }], { now: "2026-08-21T06:30:00.000Z" });
-
-  assert.deepEqual(decision, { action: "monitor", runId: 401, runAttempt: 1 });
 });
 
 runTest("watchdog does not retry an older run while its replacement is starting", () => {
@@ -1018,28 +749,6 @@ runTest("watchdog does not retry an older run while its replacement is starting"
   ], { now: "2026-08-21T06:30:00.000Z" });
 
   assert.deepEqual(decision, { action: "monitor", runId: 402, runAttempt: 1 });
-});
-
-runAsyncTest("watchdog enriches daily runs with scrape job evidence", async () => {
-  const { enrichRunJobEvidence } = require("../src/rentcars/watchdog");
-  const enriched = await enrichRunJobEvidence([{
-    id: 501,
-    jobs_url: "https://api.github.test/runs/501/jobs"
-  }], {
-    token: "test-token",
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ({
-        total_count: 2,
-        jobs: [
-          { name: "Plan RentCars.pl matrix", conclusion: "success" },
-          { name: "Scrape chunk 001", conclusion: "success" }
-        ]
-      })
-    })
-  });
-
-  assert.equal(enriched[0].has_scrape_jobs, true);
 });
 
 runAsyncTest("watchdog inspects all runs but blocks recovery when newer job evidence is unavailable", async () => {

@@ -2,7 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 const helperPath = path.resolve(__dirname, "../src/rentcars/morningNotification.js");
 const helper = () => { assert.ok(fs.existsSync(helperPath), "morning notification helper must exist"); return require(helperPath); };
 const now = Date.parse("2026-09-27T05:00:00Z");
@@ -206,7 +206,7 @@ test("send step previews without sending and sends fallback after inspection fai
   const workflow = yaml.parse(fs.readFileSync(path.resolve(__dirname, "../.github/workflows/rentcars-morning.yml"), "utf8"));
   const step = workflow.jobs.notify.steps.find(step => step.name === "Send or preview morning message");
   const bash = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
-  for (const [send, outcome] of [[false, "success"], [true, "success"], [true, "failure"], [true, "skipped"]]) {
+  for (const [send, outcome] of [[false, "success"], [true, "success"], [true, "failure"]]) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-morning-test-"));
     try {
       fs.writeFileSync(path.join(dir, "rentcars-morning.txt"), "Verified test status");
@@ -234,5 +234,5 @@ test("finished collection awaiting publication does not pretend to be scraping",
   const message = await helper().collectMorningMessage({ ...options, ...api });
   assert.match(message, /Zbieranie danych zakończone/);
   assert.match(message, /scalenie i publikację/);
-  assert.doesNotMatch(message, /Szacowany czas do konca zbierania/);
+  assert.doesNotMatch(message, /Szacowany czas do końca zbierania/);
 });

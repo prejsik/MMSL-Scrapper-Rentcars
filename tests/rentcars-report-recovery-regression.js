@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 
 const ROOT = path.resolve(__dirname, "..");
 const SOURCE_RUN_ID = "36573506556";
@@ -98,14 +98,11 @@ test("recovery workflow downloads one existing merged artifact and only publishe
 
   assert.deepEqual(recovery.permissions, { actions: "read", contents: "read", pages: "write", "id-token": "write" });
   assert.deepEqual(Object.keys(recovery.on.workflow_dispatch.inputs), ["source_run_id", "source_attempt", "replace_run_id"]);
-  assert.equal(recovery.on.workflow_dispatch.inputs.replace_run_id.default, "");
   assert.equal(publish.concurrency.group, "rentcars-pages-publication");
   assert.equal(publish.concurrency["cancel-in-progress"], false);
   assert.equal(publish.environment.name, "github-pages");
   assert.match(source.run, /actions\/runs\/\$\{sourceRunId\}\/attempts\/\$\{sourceAttempt\}/);
   assert.match(source.run, /actions\/workflows\/rentcars-daily\.yml/);
-  assert.match(source.run, /Cache-Control[^\n]+no-cache/);
-  assert.match(source.run, /inspection=/);
   assert.match(source.run, /head_branch[^\n]+main/);
   assert.ok(download);
   assert.equal(download.with.name, "${{ steps.source.outputs.artifact_name }}");

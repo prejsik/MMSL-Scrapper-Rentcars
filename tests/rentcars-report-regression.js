@@ -180,9 +180,8 @@ test("HTML reserves space only for visible rows on small screens and renders pri
 
 test("HTML applies restored filters immediately and rechecks hidden rows when filters change", async (t) => {
   if (!existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await (await getSharedBrowser()).newPage({ offline: true });
+  t.after(() => page.close());
   const input = scenario([["MM Cars Rental", 100], ["Other", 180]], true, {
     expected_locations: [location, "Centrum"]
   });

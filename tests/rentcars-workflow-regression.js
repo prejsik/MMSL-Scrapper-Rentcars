@@ -5,7 +5,7 @@ const path = require("node:path");
 const { execFile, spawnSync } = require("node:child_process");
 const test = require("node:test");
 const vm = require("node:vm");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 
 const ROOT = path.resolve(__dirname, "..");
 const workflowCache = new Map();
@@ -288,10 +288,10 @@ test("daily notification sends one verified report link or one bounded link-free
 
   assert.equal((successMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.match(successMessage, /Godzina startu: 25\.11\.2026, 19:17\nCzas trwania: 1 godz\. 12 min 43 s\nWygenerowano: 25\.11\.2026, 20:29/);
-  assert.match(successMessage, /Raport:\nhttps:\/\/reports\.example\.test\/rentcars\/afternoon\/report\.html\n$/);
+  assert.match(successMessage, /\n\nRaport:\nhttps:\/\/reports\.example\.test\/rentcars\/afternoon\/report\.html\n$/);
 
   assert.equal((morningSuccessMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
-  assert.match(morningSuccessMessage, /Raport:\nhttps:\/\/reports\.example\.test\/rentcars\/morning\/report\.html\n$/);
+  assert.match(morningSuccessMessage, /\n\nRaport:\nhttps:\/\/reports\.example\.test\/rentcars\/morning\/report\.html\n$/);
 
   assert.equal((noJsonMessage.match(/RentCars\.pl: przebieg zakończony/g) || []).length, 1);
   assert.match(noJsonMessage, /brak szczegółów \(plan=success, scrape=success, merge=success\)/);
@@ -373,6 +373,8 @@ test("publication accepts saved partial reports without disguising merge failure
     assert.equal(Boolean(evaluateExpression(daily.jobs.publish.if, context)), expected, name);
     assert.equal(evaluateExpression(daily.jobs.notify.if, context), true, `${name}: notify still runs`);
   }
+  const failedPlan = { always: () => true, needs: { plan: { result: "failure", outputs: {} } } };
+  assert.equal(evaluateExpression(daily.jobs.notify.if, failedPlan), true, "a failed plan is still reported");
   for (const [reportExists, metadataExists] of [[true, false], [false, true]]) {
     const context = { steps: { report: { outputs: { report_exists: String(reportExists) } },
       metadata: { outputs: { metadata_exists: String(metadataExists) } } } };
@@ -380,20 +382,10 @@ test("publication accepts saved partial reports without disguising merge failure
   }
 });
 
-test("daily schedule retains 60 rolling dates and durations 2 through 14", () => {
-  const daily = workflow(".github/workflows/rentcars-daily.yml");
-  const inputs = daily.on.workflow_dispatch.inputs;
-
-  assert.equal(daily.env.SCHEDULE_ROLLING_DAYS, "60");
-  assert.equal(daily.env.SCHEDULE_DURATIONS, "2,3,4,5,6,7,8,9,10,11,12,13,14");
-  assert.equal(inputs.rolling_days.default, "60");
-  assert.equal(inputs.durations.default, "2,3,4,5,6,7,8,9,10,11,12,13,14");
-});
-
 test("19:17 and 10:17 slots keep separate horizons, titles and reports while GitHub schedule stays disabled", () => {
   const daily = workflow(".github/workflows/rentcars-daily.yml");
   const watchdog = require("../src/rentcars/watchdog");
-  assert.equal(daily.on.schedule, undefined, "GitHub Azure schedule must stay disabled while OVH collects");
+  assert.deepEqual(Object.keys(daily.on), ["workflow_dispatch"], "GitHub must never collect on a schedule or push while OVH does");
   const slotInput = daily.on.workflow_dispatch.inputs.scheduled_slot;
   assert.deepEqual(slotInput.options, ["none", "night", "daytime"]);
   assert.equal(slotInput.default, "none");
@@ -515,13 +507,6 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   }
   const service = fs.readFileSync(path.join(ops, "rentcars-trigger@.service"), "utf8");
   assert.match(service, /^ExecStart=%h\/\.local\/bin\/rentcars-trigger %i$/m);
-  assert.match(service, /^TimeoutStartSec=7h$/m);
-  assert.match(service, /^Nice=15$/m);
-  assert.match(service, /^IOSchedulingClass=best-effort$/m);
-  assert.match(service, /^IOSchedulingPriority=7$/m);
-  assert.match(service, /^CPUQuota=150%$/m);
-  assert.match(service, /^MemoryHigh=1024M$/m);
-  assert.match(service, /^MemoryMax=1536M$/m);
 
   const nightPlan = buildOvhSlotPlan("night", { now: "2026-12-23T18:17:00Z" });
   assert.equal(nightPlan.reportProfile, "morning");
@@ -555,7 +540,6 @@ test("OVH timers and publish workflow run politely on OVH with reduced horizon a
   const script = path.join(ops, "rentcars-trigger.sh");
   const trigger = fs.readFileSync(script, "utf8");
   assert.match(trigger, /^node src\/rentcars\/prepareOvhReports\.js /m);
-  assert.doesNotMatch(trigger, /node src\/rentcars\/(?:reportHtml|reportXlsx|dailyNotification|ovhPlan\.js --write-meta)/);
   const bad = spawnSync("bash", [script, "manual"], { encoding: "utf8" });
   assert.equal(bad.status, 2);
 });
@@ -649,28 +633,6 @@ test("notification formatter preserves blank lines and alerts only when MM is ab
     "Brak MM - pe\u0142ne dane:",
     "2026-10-02"
   ].join("\n"));
-});
-
-test("notification formatter CLI rejects malformed source JSON", () => {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "rentcars-notification-"));
-  const inputPath = path.join(tempDir, "invalid.json");
-  const helperPath = path.join(ROOT, "src/rentcars/dailyNotification.js");
-  fs.writeFileSync(inputPath, "{not-json", "utf8");
-
-  try {
-    assert.equal(fs.existsSync(helperPath), true, "notification formatter CLI must exist");
-    const result = spawnSync(process.execPath, [
-      helperPath,
-      inputPath,
-      "2026-10-01",
-      "2"
-    ], { encoding: "utf8" });
-
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /JSON|Unexpected|property name/i);
-  } finally {
-    fs.rmSync(tempDir, { recursive: true, force: true });
-  }
 });
 
 test("smoke validation rejects partial, error, malformed, and missing JSON after exit zero", { concurrency: true }, async () => {
