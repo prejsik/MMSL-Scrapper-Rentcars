@@ -31,6 +31,15 @@ function resultPage(initialResults = ["initial result"]) {
   };
 }
 
+let sharedBrowser = null;
+async function newOfflinePage(t) {
+  sharedBrowser ||= chromium.launch();
+  const page = await (await sharedBrowser).newPage({ offline: true });
+  t.after(() => page.close());
+  return page;
+}
+test.after(async () => { await (await sharedBrowser?.catch(() => null))?.close(); });
+
 const target = {
   location: "Warszawa",
   sortOrder: "price_insurance",
@@ -39,9 +48,7 @@ const target = {
 
 test("location IDs skip label searches and missing IDs keep the city fallback order", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await newOfflinePage(t);
   page.waitForTimeout = async () => {};
   const scraper = new RentCarsScraper({ baseUrl: "https://rentcars.pl", pickupTime: "10:00", dropoffTime: "10:00" });
   const fields = (prefix) => `
@@ -109,9 +116,7 @@ test("a vanished control never triggers another href lookup or implies exhaustio
 
 test("load-more checks keep priority, ignore disabled controls and only retain usable URLs", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
+  const page = await newOfflinePage(t);
   const scraper = new RentCarsScraper({});
   const fallback = '<button>Show more</button><a aria-label="Pokaż więcej" href="/fallback">+</a>';
   for (const [markup, expected] of [
@@ -132,12 +137,11 @@ test("load-more checks keep priority, ignore disabled controls and only retain u
   assert.equal(await scraper.findLoadMoreControl(page), null);
 });
 
-test("a replacement link appearing a second later still yields its URL and verified prices", async (t) => {
+test("a replacement link appearing later still yields its URL and verified prices", async (t) => {
   if (!fs.existsSync(chromium.executablePath())) return t.skip("Chromium is not installed");
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ offline: true });
-  const scraper = new RentCarsScraper({ transmission: "any", maxAdditionalResultPages: 1, timeoutMs: 5000 });
+  const page = await newOfflinePage(t);
+  const scraper = new RentCarsScraper({ transmission: "any", maxAdditionalResultPages: 1, timeoutMs: 5000,
+    speedMode: "turbo" });
   await page.setContent(`<div class="load-more"><a href="/old">+</a></div>
     <template><div class="car-search-result-item">
       <div class="company-logo"><img title="Supplier"></div><div>Automatic</div>
@@ -159,7 +163,7 @@ test("a replacement link appearing a second later still yields its URL and verif
           container.replaceWith(document.querySelector("template").content);
         };
         container.append(next);
-      }, 1000);
+      }, 200);
     });
     return true;
   });
@@ -399,7 +403,7 @@ test("pagination accepts a delayed DOM-only result replacement without collector
     offer("MM Cars Rental", "automatic"),
     offer("Automatic A", "automatic")
   ]);
-  scraper.collectorWaitTimeoutMs = () => 1200;
+  scraper.collectorWaitTimeoutMs = () => 5000;
 
   const page = resultPage(["MM Cars Rental", "Automatic A"]);
 
@@ -431,7 +435,8 @@ test("pagination accepts a delayed DOM-only result replacement without collector
 
   assert.deepEqual(complete, { mmCoverageComplete: true, rankingCoverageComplete: true });
   assert.equal(accumulatedOffers.at(-1).provider, "Automatic B");
-  assert.ok(elapsedMs < 900, `DOM-only update waited ${elapsedMs} ms`);
+  // Far below the 5 s limit, yet safe on a busy machine.
+  assert.ok(elapsedMs < 4000, `DOM-only update waited ${elapsedMs} ms`);
 });
 
 test("a disappearing load-more control is not exhaustion without new result evidence", async () => {

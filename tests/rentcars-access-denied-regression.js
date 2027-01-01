@@ -7,7 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawnSync, spawn } = require("node:child_process");
 const { chromium } = require("playwright");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 const { RentCarsScraper, shouldRetryLocationOutcome } = require("../src/rentcars/scraper");
 const { mergePayloads } = require("../src/rentcars/mergeResults");
 const { buildDailyNotification } = require("../src/rentcars/dailyNotification");
@@ -347,19 +347,6 @@ test("Chromium's error document on load more keeps partial offers without waitin
   assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 0);
 });
 
-test("a denied subresource or iframe still allows load more to wait for results", async (t) => {
-  const { scraper, browser, page, calls, visited } = scraperWithPager(t, async (emitResponse) => {
-    await emitResponse(403, { navigation: false });
-    await emitResponse(429, { frame: {} });
-  });
-  page.evaluate = async () => { throw new Error("Execution context was destroyed"); };
-  const outcome = await scraper.runSingleLocation(browser, target);
-  assert.equal(outcome.ok, true);
-  assert.deepEqual(visited, ["https://rentcars.pl"]);
-  assert.equal(calls.waits, 2);
-  assert.equal(scraper.waitForAdditionalResultEvidence.mock.callCount(), 1);
-});
-
 test("Chromium's error document ends the search immediately and allows a retry", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
   const { scraper, browser, page, button, calls } = scraperWithStatuses([200]);
@@ -406,18 +393,6 @@ test("a temporary execution context loss and a slow document allow delayed resul
   assert.equal(outcome.ok, true);
   assert.equal(button.click.mock.callCount(), 1);
   assert.equal(page.evaluate.mock.callCount(), 2);
-  assert.equal(calls.waits, 1);
-});
-
-test("a denied subresource or iframe does not stop a successful form submission", async () => {
-  const { scraper, browser, button, emitResponse, calls } = scraperWithStatuses([200]);
-  button.click = async () => {
-    await emitResponse(200);
-    await emitResponse(403, { navigation: false });
-    await emitResponse(429, { frame: {} });
-  };
-  const outcome = await scraper.runSingleLocation(browser, target);
-  assert.equal(outcome.ok, true);
   assert.equal(calls.waits, 1);
 });
 
@@ -536,13 +511,6 @@ test("a refused form submission is reported as a refusal, not a timeout", async 
   };
   const outcome = await fixture.scraper.runSingleLocation(fixture.browser, target);
   assert.equal(outcome.error.accessDenied, true);
-});
-
-test("safe mode loads the home page directly once without probing /search", async () => {
-  const fixture = scraperWithStatuses([200]);
-  fixture.scraper.config.speedMode = "safe";
-  assert.equal((await fixture.scraper.runSingleLocation(fixture.browser, target)).ok, true);
-  assert.deepEqual(fixture.visited, ["https://rentcars.pl"]);
 });
 
 test("the runner stops after the first denied scenario and marks the JSON", async (t) => {

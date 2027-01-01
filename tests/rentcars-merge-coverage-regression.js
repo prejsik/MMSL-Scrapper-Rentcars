@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFile } = require("node:child_process");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 
 const { mergePayloads } = require("../src/rentcars/mergeResults");
 const { buildMmAvailabilityAlert } = require("../src/rentcars/telegramSummary");
