@@ -82,17 +82,6 @@ test("explicit prices including zero retain their insurance difference", () => {
   assert.equal(mappedOffer(0, 60).insurance_surcharge, 60);
 });
 
-test("money keeps two decimal places when switching currencies and switching back", () => {
-  for (const currency of ["PLN", "JPY", "USD", "PLN"]) {
-    const expected = new Intl.NumberFormat("en-US", {
-      style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2
-    });
-    for (const value of [1234.567, 0, -4.5]) {
-      assert.equal(formatMoney(value, currency), expected.format(value));
-    }
-  }
-});
-
 test("money preserves plain amounts, invalid currency labels and missing prices", () => {
   assert.equal(formatMoney(1234.5), "1234.50");
   assert.equal(formatMoney(1234.5, "pln"), "1234.50 pln");

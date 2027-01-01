@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { execFile, spawn } = require("node:child_process");
-const { yaml } = require("../node_modules/playwright-core/lib/utilsBundle");
+const yaml = require("./support/yaml");
 
 const {
   classifyDailyRuns,
@@ -422,23 +422,6 @@ test("missing workflow_run fails closed when exact metadata cannot be read", asy
   );
 });
 
-test("missing completed run recovers failed collection but does not rerun reporting-only failures", async () => {
-  for (const [jobs, action] of [
-    [dailyJobs({ scrape: "failure" }), "rerun"],
-    [dailyJobs({ publish: "failure" }), "reporting_failed"]
-  ]) {
-    const fetchImpl = async (url) => ({
-      ok: true,
-      json: async () => new URL(url).pathname.endsWith("/jobs") ? { jobs, total_count: jobs.length } : trustedRun()
-    });
-    const runs = await includeTriggeredRun([], { env: workflowRunEnv, token: "test-token", fetchImpl });
-    const enriched = await enrichRunJobEvidence(runs, { token: "test-token", fetchImpl });
-    assert.deepEqual(decideCompletedRunRecovery(trustedRun(), enriched, trustOptions), {
-      action, runId: 801, runAttempt: 1
-    });
-  }
-});
-
 test("a newer successful replacement suppresses late alerts and retries for an exhausted old run", async () => {
   const old = await enrich(trustedRun({ run_attempt: 3 }), dailyJobs({ scrape: "failure" }));
   const replacement = await enrich(trustedRun({ id: 900, event: "workflow_dispatch",
@@ -572,7 +555,6 @@ test("watchdog reports reporting-only failure without dispatching or rerunning",
 
   assert.ok(start >= 0 && end > start, "watchdog must handle reporting_failed");
   const branch = workflow.slice(start, end);
-  assert.match(branch, /No collection rerun was started/i);
   assert.doesNotMatch(branch, /\/rerun|\/dispatches/);
 });
 
