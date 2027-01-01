@@ -797,7 +797,7 @@ test("smoke workflow runs npm test on push without hitting RentCars.pl from GitH
   const binaryInstall = steps.find((step) => step.run === "npx playwright install chromium");
   assert.ok(binaryInstall);
   assert.match(String(binaryInstall.if || ""), /cache-hit != 'true'/);
-  assert.ok(steps.some((step) => step.run === "npx playwright install-deps chromium"));
+  assert.ok(steps.some((step) => /ldd[\s\S]*not found[\s\S]*npx playwright install-deps chromium/.test(String(step.run || ""))));
   assert.ok(steps.some((step) => step.run === "npm test"));
   assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
 });
