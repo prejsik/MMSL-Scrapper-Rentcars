@@ -35,21 +35,22 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
-      - name: Install Node dependencies
-        run: npm ci
-
-      - name: Cache Playwright Chromium
-        id: playwright-cache
+      # One entry for packages and browser; any change in package-lock.json rebuilds both.
+      - name: Cache Node dependencies and Playwright Chromium
+        id: dependencies-cache
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          path: |
+            node_modules
+            ~/.cache/ms-playwright
+          key: rentcars-deps-${{ runner.os }}-node22-${{ hashFiles('package-lock.json') }}
 
-      - name: Install Playwright Chromium binaries
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: npx playwright install chromium
+      - name: Install Node dependencies and Playwright Chromium
+        if: steps.dependencies-cache.outputs.cache-hit != 'true'
+        run: |
+          npm ci
+          npx playwright install chromium
 
       # The runner image already ships every library Chromium links to, so apt (14-30 s) runs only if one is missing.
       - name: Install missing Chromium system dependencies

@@ -793,10 +793,12 @@ test("smoke workflow runs npm test on push without hitting RentCars.pl from GitH
   const smoke = workflow(".github/workflows/rentcars-smoke.yml");
   const steps = smoke.jobs.smoke.steps;
   assert.equal(smoke.concurrency?.["cancel-in-progress"], true);
-  assert.ok(steps.some((step) => step.uses === "actions/cache@v4" && step.with?.path === "~/.cache/ms-playwright"));
-  const binaryInstall = steps.find((step) => step.run === "npx playwright install chromium");
-  assert.ok(binaryInstall);
-  assert.match(String(binaryInstall.if || ""), /cache-hit != 'true'/);
+  const cache = steps.find((step) => step.uses === "actions/cache@v4");
+  assert.deepEqual(cache.with.path.trim().split("\n"), ["node_modules", "~/.cache/ms-playwright"]);
+  assert.match(cache.with.key, /hashFiles\('package-lock\.json'\)/);
+  const install = steps.find((step) => /npx playwright install chromium/.test(String(step.run || "")));
+  assert.match(install.run, /npm ci/);
+  assert.match(String(install.if || ""), /cache-hit != 'true'/);
   assert.ok(steps.some((step) => /ldd[\s\S]*not found[\s\S]*npx playwright install-deps chromium/.test(String(step.run || ""))));
   assert.ok(steps.some((step) => step.run === "npm test"));
   assert.equal(steps.some((step) => /src\/rentcars\/run\.js/.test(String(step.run || ""))), false);
